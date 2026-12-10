@@ -10,16 +10,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { APP_NAME } from "@/lib/appConfig";
 import { PHONE_UI } from "@/lib/phone-layout";
-import {
-  PartsBuffer,
-  parseMessage,
-  reconnectDelay,
-  roomPath,
-  type RemoteLive,
-  type RemoteMeta,
-  type RoomToScreen,
-  type ScreenToRoom,
-} from "@/lib/remote-protocol";
+import type { ScreenToRoom } from "@/lib/remote-protocol";
+import { useRoomFeed } from "@/hooks/use-room-feed";
 import { isHandheld, screenDevice, type ScreenDevice } from "@/lib/screen-device";
 import { visibleVersions } from "@/lib/versions";
 import { supabase } from "@/lib/supabase";
@@ -57,80 +49,9 @@ function Screen() {
 }
 
 function ScreenView({ slug }: { slug: string }) {
-  const [meta, setMeta] = useState<RemoteMeta | null>(null);
-  const [sets, setSets] = useState<Record<string, PhytoSet>>({});
-  const [live, setLive] = useState<RemoteLive | null>(null);
-  const sockRef = useRef<WebSocket | null>(null);
-
   // The room: replays the gathering and the live slide on every connect,
   // then streams changes. Reconnects on its own; the last slide stays up.
-  useEffect(() => {
-    let stopped = false;
-    let attempts = 0;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let ping: ReturnType<typeof setInterval> | null = null;
-    let lastSeq = 0;
-    const parts = new PartsBuffer();
-    const open = () => {
-      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const sock = new WebSocket(`${proto}//${window.location.host}${roomPath(slug, "screen")}`);
-      sockRef.current = sock;
-      sock.onopen = () => {
-        attempts = 0;
-        lastSeq = 0;
-        ping = setInterval(() => sock.readyState === WebSocket.OPEN && sock.send("ping"), 25_000);
-      };
-      sock.onmessage = (e) => {
-        const m = parseMessage<RoomToScreen>(e.data);
-        if (!m) return;
-        if (m.t === "hello") {
-          parts.clear();
-          if (m.empty) {
-            setMeta(null);
-            setSets({});
-            setLive(null);
-          }
-        } else if (m.t === "reset") {
-          parts.clear();
-          lastSeq = 0;
-          setMeta(null);
-          setSets({});
-          setLive(null);
-        } else if (m.t === "meta") {
-          setMeta(m.meta);
-        } else if (m.t === "part") {
-          const done = parts.add(m);
-          if (done) setSets((prev) => ({ ...prev, [done.id]: done }));
-        } else if (m.t === "live") {
-          if (m.seq < lastSeq) return;
-          lastSeq = m.seq;
-          setLive(m.live);
-        }
-      };
-      sock.onclose = () => {
-        if (ping) clearInterval(ping);
-        ping = null;
-        if (sockRef.current === sock) sockRef.current = null;
-        if (stopped) return;
-        timer = setTimeout(open, reconnectDelay(attempts++));
-      };
-    };
-    open();
-    // Back from sleep: reconnect at once rather than waiting out the delay.
-    const onVisible = () => {
-      if (document.visibilityState !== "visible" || sockRef.current) return;
-      if (timer) clearTimeout(timer);
-      open();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      stopped = true;
-      document.removeEventListener("visibilitychange", onVisible);
-      if (timer) clearTimeout(timer);
-      if (ping) clearInterval(ping);
-      sockRef.current?.close(1000);
-    };
-  }, [slug]);
+  const { meta, sets, live, send } = useRoomFeed(slug, "screen");
 
   // Before a remote connects: is a gathering live on this link at all?
   // Asked through the /g viewer's RPC, with its version so repeat asks come
@@ -246,20 +167,11 @@ function ScreenView({ slug }: { slug: string }) {
   usePreloadImages(media.images);
 
   // The playbar's position for the remote, a few times a second.
-  const sendTime = useMemo(
-    () =>
-      throttleLatest((m: ScreenToRoom) => {
-        if (sockRef.current?.readyState === WebSocket.OPEN) {
-          sockRef.current.send(JSON.stringify(m));
-        }
-      }, 300),
-    [],
-  );
+  const sendTime = useMemo(() => throttleLatest((m: ScreenToRoom) => send(m), 300), [send]);
 
   const sendEnded = () => {
     const nonce = live?.videoCmd?.nonce ?? 0;
-    const m: ScreenToRoom = { t: "ended", nonce };
-    if (sockRef.current?.readyState === WebSocket.OPEN) sockRef.current.send(JSON.stringify(m));
+    send({ t: "ended", nonce });
   };
 
   return (

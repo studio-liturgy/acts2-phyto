@@ -73,6 +73,7 @@ import { useNoAccount } from "@/lib/no-account";
 import { useIsSignedIn } from "@/lib/authStore";
 import { useRemote } from "@/lib/remote-client";
 import { usePedal } from "@/hooks/use-pedal";
+import { pedalVideo } from "@/lib/pedal";
 import { bandLinkUrl, screenLinkUrl } from "@/lib/remote-protocol";
 import { ChordChart } from "@/components/ChordChart";
 import {
@@ -484,7 +485,6 @@ function RemoteView({ gatheringId, slug }: { gatheringId: string; slug: string }
 function ScreenLink({ slug }: { slug: string }) {
   const url =
     slug && typeof window !== "undefined" ? screenLinkUrl(window.location.origin, slug) : "";
-  const [copied, setCopied] = useState(false);
   const canShare = typeof navigator !== "undefined" && !!navigator.share;
   return (
     // The same frame as the Remote button's screen, so the note sits in the
@@ -505,19 +505,7 @@ function ScreenLink({ slug }: { slug: string }) {
           >
             {url || "Loading link"}
           </span>
-          <button
-            type="button"
-            disabled={!url}
-            onClick={() => {
-              navigator.clipboard.writeText(url);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 2000);
-            }}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-foreground text-background transition hover:opacity-90 disabled:opacity-40"
-            aria-label="Copy URL"
-          >
-            {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-          </button>
+          <CopyLinkButton url={url} />
         </div>
         {canShare && (
           <button
@@ -540,6 +528,27 @@ function ScreenLink({ slug }: { slug: string }) {
       </div>
       <p className={NOTE}>{REMOTE_NOTE}</p>
     </div>
+  );
+}
+
+/** The round Copy button beside a link (the screen link's, 40px), with a
+ *  check for two seconds once copied. */
+function CopyLinkButton({ url, label = "Copy URL" }: { url: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      disabled={!url}
+      onClick={() => {
+        navigator.clipboard.writeText(url);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }}
+      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-foreground text-background transition hover:opacity-90 disabled:opacity-40"
+      aria-label={label}
+    >
+      {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+    </button>
   );
 }
 
@@ -706,25 +715,13 @@ function RemoteChords({
  *  own phones and tablets. */
 function BandLinkRow({ slug }: { slug: string }) {
   const url = typeof window !== "undefined" ? bandLinkUrl(window.location.origin, slug) : "";
-  const [copied, setCopied] = useState(false);
   const canShare = typeof navigator !== "undefined" && !!navigator.share;
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-4">
         <span className="mono text-[10px] uppercase tracking-wider">Band link</span>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              navigator.clipboard.writeText(url);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 2000);
-            }}
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-foreground text-background transition active:opacity-80"
-            aria-label="Copy band link"
-          >
-            {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-          </button>
+          <CopyLinkButton url={url} label="Copy band link" />
           {canShare && (
             <button
               type="button"
@@ -769,8 +766,24 @@ function Deck({ gatheringId, slug }: { gatheringId: string; slug?: string }) {
     live.go(p.setId, p.slideId, p.occ);
   };
   // A foot pedal or page turner paired with this phone: Next / Previous,
-  // hands free, the same as the big arrows.
-  usePedal((step) => go(stepRun(run, liveAt, step)));
+  // hands free, the same as the big arrows. A video slide plays first, the
+  // way the desktop presenter does it (lib/pedal.ts).
+  usePedal(
+    (a) => {
+      if ("video" in a) {
+        haptic("firm");
+        live.setVideoPlaying(a.video === "play");
+      } else go(stepRun(run, liveAt, a.step));
+    },
+    {
+      video: () => {
+        const slide = live.setId
+          ? sets[live.setId]?.slides.find((s) => s.id === live.slideId)
+          : undefined;
+        return pedalVideo(slide?.kind, isVideoPlaying(live), !!live.videoEnded);
+      },
+    },
+  );
 
   return (
     <>

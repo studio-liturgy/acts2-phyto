@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  parseHave,
   parseMessage,
+  partsToReplay,
   type RemoteMeta,
   type RemoteLive,
   type RemoteToRoom,
@@ -50,7 +52,8 @@ export class ScreenRoom extends DurableObject {
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("Expected a WebSocket upgrade", { status: 426 });
     }
-    const asked = new URL(request.url).searchParams.get("role");
+    const url = new URL(request.url);
+    const asked = url.searchParams.get("role");
     const role: Role = asked === "remote" ? "remote" : asked === "band" ? "band" : "screen";
     const owner = request.headers.get("x-room-owner");
     if (owner) await this.ctx.storage.put(OWNER, JSON.parse(owner) as RoomOwner);
@@ -60,7 +63,7 @@ export class ScreenRoom extends DurableObject {
     const server = pair[1];
     this.ctx.acceptWebSocket(server, [role]);
     server.serializeAttachment({ role, authed: false } satisfies Attachment);
-    if (role !== "remote") await this.replay(server);
+    if (role !== "remote") await this.replay(server, parseHave(url.searchParams.get("have")));
     if (role === "screen") this.sendScreenCount();
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -169,14 +172,18 @@ export class ScreenRoom extends DurableObject {
     }
   }
 
-  /** Everything a screen joining now needs: the gathering, the sets, then
-   *  the live slide. */
-  private async replay(ws: WebSocket) {
+  /** Everything a watcher joining now needs: the gathering, the sets, then
+   *  the live slide. A watcher reconnecting (a band phone unlocking, a screen
+   *  waking) says which sets it still holds (`have`); only the rest are sent. */
+  private async replay(ws: WebSocket, watcherHave: Record<string, string> = {}) {
     const meta = await this.ctx.storage.get<RemoteMeta>(META);
     send(ws, { t: "hello", empty: !meta } satisfies RoomToScreen);
     if (meta) send(ws, { t: "meta", meta } satisfies RoomToScreen);
     const parts = await this.ctx.storage.list<SetPart>({ prefix: PART });
-    for (const p of parts.values()) send(ws, p satisfies RoomToScreen);
+    const roomHave = (await this.ctx.storage.get<Record<string, string>>(HAVE)) ?? {};
+    for (const p of partsToReplay(parts.values(), roomHave, watcherHave)) {
+      send(ws, p satisfies RoomToScreen);
+    }
     const live = await this.ctx.storage.get<{ seq: number; live: RemoteLive }>(LIVE);
     if (live) send(ws, { t: "live", seq: live.seq, live: live.live } satisfies RoomToScreen);
   }

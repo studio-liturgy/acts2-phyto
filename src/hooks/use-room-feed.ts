@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   PartsBuffer,
   parseMessage,
@@ -7,6 +7,7 @@ import {
   type RemoteLive,
   type RemoteMeta,
   type RoomToScreen,
+  type ScreenToRoom,
 } from "@/lib/remote-protocol";
 import type { Set as PhytoSet } from "@/lib/types";
 
@@ -17,20 +18,27 @@ export interface RoomFeed {
   live: RemoteLive | null;
   /** The socket is open (false while reconnecting). */
   connected: boolean;
+  /** Send to the room while connected (the screen's video reports); dropped
+   *  while reconnecting. */
+  send: (m: ScreenToRoom) => void;
 }
 
 /**
- * Watch a share link's room read-only: the gathering, its sets and the live
- * slide, replayed on every connect and streamed as they change. The same feed
- * the TV screen follows (routes/screen.$slug.tsx), joined as a "band" socket
- * so it never counts as a screen. Reconnects on its own, and at once when the
- * page comes back from sleep; the last state stays up meanwhile.
+ * Watch a share link's room: the gathering, its sets and the live slide,
+ * replayed on connect and streamed as they change. The one connection the TV
+ * screen (routes/screen.$slug.tsx, role "screen") and the band link
+ * (routes/band.$slug.tsx, role "band", which never counts as a screen) both
+ * follow. Reconnects on its own, and at once when the page comes back from
+ * sleep; the last state stays up meanwhile. On reconnect it tells the room
+ * which sets it still holds, so only what changed comes again. Live changes
+ * carry a sequence number, so an older one never replaces a newer one.
  */
 export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): RoomFeed {
   const [meta, setMeta] = useState<RemoteMeta | null>(null);
   const [sets, setSets] = useState<Record<string, PhytoSet>>({});
   const [live, setLive] = useState<RemoteLive | null>(null);
   const [connected, setConnected] = useState(false);
+  const sockRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
     let stopped = false;
@@ -38,10 +46,12 @@ export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): Roo
     let timer: ReturnType<typeof setTimeout> | null = null;
     let ping: ReturnType<typeof setInterval> | null = null;
     let lastSeq = 0;
-    let sock: WebSocket | null = null;
     const parts = new PartsBuffer();
+    // The version of every set held in full, sent back on reconnect.
+    let held: Record<string, string> = {};
     const clearAll = () => {
       parts.clear();
+      held = {};
       lastSeq = 0;
       setMeta(null);
       setSets({});
@@ -49,8 +59,8 @@ export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): Roo
     };
     const open = () => {
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const s = new WebSocket(`${proto}//${window.location.host}${roomPath(slug, role)}`);
-      sock = s;
+      const s = new WebSocket(`${proto}//${window.location.host}${roomPath(slug, role, held)}`);
+      sockRef.current = s;
       s.onopen = () => {
         attempts = 0;
         lastSeq = 0;
@@ -69,7 +79,10 @@ export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): Roo
           setMeta(m.meta);
         } else if (m.t === "part") {
           const done = parts.add(m);
-          if (done) setSets((prev) => ({ ...prev, [done.id]: done }));
+          if (done) {
+            held = { ...held, [done.id]: m.v };
+            setSets((prev) => ({ ...prev, [done.id]: done }));
+          }
         } else if (m.t === "live") {
           if (m.seq < lastSeq) return;
           lastSeq = m.seq;
@@ -79,15 +92,16 @@ export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): Roo
       s.onclose = () => {
         if (ping) clearInterval(ping);
         ping = null;
-        if (sock === s) sock = null;
+        if (sockRef.current === s) sockRef.current = null;
         setConnected(false);
         if (stopped) return;
         timer = setTimeout(open, reconnectDelay(attempts++));
       };
     };
     open();
+    // Back from sleep: reconnect at once rather than waiting out the delay.
     const onVisible = () => {
-      if (document.visibilityState !== "visible" || sock) return;
+      if (document.visibilityState !== "visible" || sockRef.current) return;
       if (timer) clearTimeout(timer);
       open();
     };
@@ -97,9 +111,15 @@ export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): Roo
       document.removeEventListener("visibilitychange", onVisible);
       if (timer) clearTimeout(timer);
       if (ping) clearInterval(ping);
-      sock?.close(1000);
+      sockRef.current?.close(1000);
+      sockRef.current = null;
     };
   }, [slug, role]);
 
-  return { meta, sets, live, connected };
+  const send = useCallback((m: ScreenToRoom) => {
+    const s = sockRef.current;
+    if (s?.readyState === WebSocket.OPEN) s.send(JSON.stringify(m));
+  }, []);
+
+  return { meta, sets, live, connected, send };
 }

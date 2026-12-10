@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   PartsBuffer,
   contentHash,
+  haveParam,
+  parseHave,
   parseMessage,
+  partsToReplay,
   reconnectDelay,
   roomPath,
   screenLinkUrl,
@@ -73,6 +76,35 @@ describe("set parts", () => {
   it("the hash changes with the content", () => {
     expect(contentHash("abc")).toBe(contentHash("abc"));
     expect(contentHash("abc")).not.toBe(contentHash("abd"));
+  });
+});
+
+describe("reconnecting watchers (have)", () => {
+  it("the held set versions ride in the room address and read back", () => {
+    const have = { "set-1": "abc12", "set-2": "z9" };
+    const path = roomPath("my-church", "band", have);
+    expect(path).toBe("/screen-room/my-church?role=band&have=set-1.abc12%2Cset-2.z9");
+    const q = new URL(path, "https://x.test").searchParams.get("have");
+    expect(parseHave(q)).toEqual(have);
+    expect(haveParam({})).toBe("");
+    expect(roomPath("my-church", "band", {})).toBe("/screen-room/my-church?role=band");
+  });
+
+  it("anything malformed is skipped, so the worst case is a full replay", () => {
+    expect(parseHave(null)).toEqual({});
+    expect(parseHave("nodot,.v,id.,ok.v1")).toEqual({ ok: "v1" });
+  });
+
+  it("replays only the sets the watcher doesn't hold at the room's version", () => {
+    const a = splitSet(song("a", [lyric("x")]), 20);
+    const b = splitSet(song("b", [lyric("y")]), 20);
+    const c = splitSet(song("c", [lyric("z")]), 20);
+    const room = { a: a[0].v, b: b[0].v }; // c is still arriving
+    const watcher = { a: a[0].v, b: "older", c: c[0].v };
+    const sent = partsToReplay([...a, ...b, ...c], room, watcher);
+    expect(new Set(sent.map((p) => p.id))).toEqual(new Set(["b", "c"]));
+    expect(sent).toHaveLength(b.length + c.length);
+    expect(partsToReplay([...a, ...b], room, {})).toHaveLength(a.length + b.length);
   });
 });
 

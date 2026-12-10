@@ -150,9 +150,54 @@ export function parseMessage<T extends { t: string }>(raw: unknown): T | null {
   return null;
 }
 
-/** The room address for a share slug (same host as the page). */
-export function roomPath(slug: string, role: "remote" | "screen" | "band"): string {
-  return `/screen-room/${encodeURIComponent(slug)}?role=${role}`;
+/** The room address for a share slug (same host as the page). A watcher
+ *  (screen or band) that reconnects passes `have`, the sets it still holds in
+ *  full, so the room's replay skips them (see partsToReplay). */
+export function roomPath(
+  slug: string,
+  role: "remote" | "screen" | "band",
+  have?: Record<string, string>,
+): string {
+  const held = have ? haveParam(have) : "";
+  return `/screen-room/${encodeURIComponent(slug)}?role=${role}${held ? `&have=${encodeURIComponent(held)}` : ""}`;
+}
+
+/** Set versions as a query value: `id.v,id.v` (ids and content hashes never
+ *  hold a dot or a comma). */
+export function haveParam(have: Record<string, string>): string {
+  return Object.entries(have)
+    .map(([id, v]) => `${id}.${v}`)
+    .join(",");
+}
+
+/** The room's reading of `have`; anything malformed is skipped, so the worst
+ *  case is a full replay. */
+export function parseHave(param: string | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!param) return out;
+  for (const item of param.split(",")) {
+    const dot = item.lastIndexOf(".");
+    if (dot <= 0 || dot === item.length - 1) continue;
+    out[item.slice(0, dot)] = item.slice(dot + 1);
+  }
+  return out;
+}
+
+/** The set parts a watcher joining now needs: every part the room holds,
+ *  except sets the watcher already has at the version the room holds in
+ *  full. A set the room is still receiving is always sent. */
+export function partsToReplay(
+  parts: Iterable<SetPart>,
+  roomHave: Record<string, string>,
+  watcherHave: Record<string, string>,
+): SetPart[] {
+  const out: SetPart[] = [];
+  for (const p of parts) {
+    const held = roomHave[p.id];
+    if (held !== undefined && watcherHave[p.id] === held) continue;
+    out.push(p);
+  }
+  return out;
 }
 
 /** The band link for a share slug: the live song as a chord chart that

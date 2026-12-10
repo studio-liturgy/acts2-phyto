@@ -175,7 +175,9 @@ export function welcomeExempt(pathname: string): boolean {
     ].includes(pathname)
   )
     return true;
-  return pathname.startsWith("/g/") || pathname.startsWith("/screen/");
+  return (
+    pathname.startsWith("/g/") || pathname.startsWith("/screen/") || pathname.startsWith("/band/")
+  );
 }
 
 /** Whether a signed-in account must choose a username before going on. */

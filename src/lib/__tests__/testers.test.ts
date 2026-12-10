@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   checkTester,
+  isFollowPath,
   isOpenOnTest,
   isViewerPath,
   PROD_ORIGIN,
@@ -21,6 +22,7 @@ describe("isOpenOnTest", () => {
       "/privacy",
       "/g/abc",
       "/screen/abc",
+      "/band/abc",
     ]) {
       expect(isOpenOnTest(p)).toBe(true);
     }
@@ -40,6 +42,7 @@ describe("isOpenOnTest", () => {
       "/updates",
       "/g",
       "/screen",
+      "/band",
     ]) {
       expect(isOpenOnTest(p)).toBe(false);
     }
@@ -50,7 +53,18 @@ describe("isViewerPath", () => {
   it("live links and screen links skip the library sync", () => {
     expect(isViewerPath("/g/abc")).toBe(true);
     expect(isViewerPath("/screen/abc")).toBe(true);
+    expect(isViewerPath("/band/abc")).toBe(true);
     expect(isViewerPath("/present")).toBe(false);
+  });
+});
+
+describe("isFollowPath", () => {
+  it("the TV output, screen links and band links skip the launch animation and sync dialog", () => {
+    expect(isFollowPath("/output")).toBe(true);
+    expect(isFollowPath("/screen/abc")).toBe(true);
+    expect(isFollowPath("/band/abc")).toBe(true);
+    expect(isFollowPath("/g/abc")).toBe(false);
+    expect(isFollowPath("/present")).toBe(false);
   });
 });
 

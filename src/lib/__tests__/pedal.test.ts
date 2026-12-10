@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isTypingTarget, pedalStep } from "../pedal";
+import { isInDialog, isTypingTarget, pedalAction, pedalStep, pedalVideo } from "../pedal";
 
 describe("pedalStep", () => {
   it("reads every mode a page-turning pedal can be switched to", () => {
@@ -59,5 +59,59 @@ describe("isTypingTarget", () => {
     expect(isTypingTarget(document.body)).toBe(false);
     expect(isTypingTarget(null)).toBe(false);
     expect(isTypingTarget(window)).toBe(false);
+  });
+});
+
+describe("isInDialog", () => {
+  it("is true inside an open dialog, such as Quick Edit", () => {
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    const button = document.createElement("button");
+    dialog.appendChild(button);
+    document.body.appendChild(dialog);
+    expect(isInDialog(button)).toBe(true);
+    expect(pedalStep({ key: "PageDown", target: button })).toBeNull();
+    expect(isInDialog(document.body)).toBe(false);
+    dialog.remove();
+  });
+});
+
+describe("pedalVideo", () => {
+  it("is null unless the live slide is a video", () => {
+    expect(pedalVideo("lyrics", true, false)).toBeNull();
+    expect(pedalVideo(undefined, false, false)).toBeNull();
+    expect(pedalVideo("video", false, false)).toBe("paused");
+    expect(pedalVideo("video", true, false)).toBe("playing");
+    expect(pedalVideo("video", true, true)).toBe("ended");
+  });
+});
+
+describe("pedalAction", () => {
+  it("steps when the live slide isn't a video", () => {
+    expect(pedalAction({ key: "PageDown" })).toEqual({ step: 1 });
+    expect(pedalAction({ key: "PageUp" })).toEqual({ step: -1 });
+    expect(pedalAction({ key: "a" })).toBeNull();
+  });
+
+  it("plays a paused video first, from every pedal mode", () => {
+    for (const key of ["PageDown", "ArrowDown", "ArrowRight", " "]) {
+      expect(pedalAction({ key }, "paused")).toEqual({ video: "play" });
+    }
+  });
+
+  it("moves on while the video plays, except Space, which pauses it", () => {
+    expect(pedalAction({ key: "PageDown" }, "playing")).toEqual({ step: 1 });
+    expect(pedalAction({ key: "ArrowRight" }, "playing")).toEqual({ step: 1 });
+    expect(pedalAction({ key: " " }, "playing")).toEqual({ video: "pause" });
+  });
+
+  it("moves on once the video has ended", () => {
+    expect(pedalAction({ key: "PageDown" }, "ended")).toEqual({ step: 1 });
+    expect(pedalAction({ key: " " }, "ended")).toEqual({ step: 1 });
+  });
+
+  it("always steps back on Previous", () => {
+    expect(pedalAction({ key: "PageUp" }, "paused")).toEqual({ step: -1 });
+    expect(pedalAction({ key: "ArrowLeft" }, "playing")).toEqual({ step: -1 });
   });
 });

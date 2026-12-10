@@ -1,25 +1,36 @@
 import { useEffect, useRef } from "react";
-import { pedalStep, type PedalStep } from "@/lib/pedal";
+import { pedalAction, type PedalAction, type PedalVideo } from "@/lib/pedal";
+
+export interface UsePedalOptions {
+  /** Listen only while true (default true). */
+  enabled?: boolean;
+  /** The live slide's video state at the moment of the press (see
+   *  lib/pedal.ts pedalVideo); omit, or return null, when it isn't a video. */
+  video?: () => PedalVideo | null;
+}
 
 /**
- * Listen for a foot pedal or page turner (see lib/pedal.ts) while `enabled`,
- * calling `onStep` with 1 for Next and -1 for Previous. The latest `onStep`
- * is always used, so callers can pass an inline function without re-binding
- * the listener on every render.
+ * Listen for a foot pedal or page turner (see lib/pedal.ts) while enabled,
+ * calling `onAction` with a step (1 Next, -1 Previous) or a video play /
+ * pause. The latest `onAction` and `video` are always used, so callers can
+ * pass inline functions without re-binding the listener on every render.
  */
-export function usePedal(onStep: (step: PedalStep) => void, enabled = true): void {
-  const latest = useRef(onStep);
-  latest.current = onStep;
+export function usePedal(
+  onAction: (action: PedalAction) => void,
+  { enabled = true, video }: UsePedalOptions = {},
+): void {
+  const latest = useRef({ onAction, video });
+  latest.current = { onAction, video };
 
   useEffect(() => {
     if (!enabled) return;
     const handler = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      const step = pedalStep(e);
-      if (step === null) return;
+      const action = pedalAction(e, latest.current.video?.() ?? null);
+      if (action === null) return;
       // Space and the arrows would otherwise scroll the page as well.
       e.preventDefault();
-      latest.current(step);
+      latest.current.onAction(action);
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);

@@ -124,7 +124,6 @@ export function ChordChart({
                         show={!!chords}
                         className="leading-relaxed"
                         chordClassName="text-[0.85em] font-bold text-[var(--brand-orange)]"
-                        chordStyle={{ fontFamily: "'Space Mono', monospace" }}
                       />
                     ))}
                   </div>

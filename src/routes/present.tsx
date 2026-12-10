@@ -83,17 +83,16 @@ import {
 import { stripInlineFormat } from "@/lib/inline-format";
 import { searchRank } from "@/lib/set-search";
 import { create } from "zustand";
-import { groupSlides, hiddenSlideIds } from "@/lib/sections";
+import { groupSlides } from "@/lib/sections";
 import {
   arrangedEntries,
-  arrangedSequence,
   effectiveArrangement,
   storedArrangement,
   hiddenFromVisible,
   isAdjusted,
   sectionOptions,
   visibleSections,
-  stepArranged,
+  stepInSet,
 } from "@/lib/arrangements";
 import { ArrangementRow } from "@/components/ArrangementRow";
 import { hideDragGhost } from "@/lib/drag-ghost";
@@ -114,6 +113,8 @@ import {
   type KindStep,
 } from "@/lib/kind-filter";
 import { SongLanguageBar } from "@/components/SongLanguageBar";
+import { usePedal } from "@/hooks/use-pedal";
+import { isTypingTarget, pedalVideo } from "@/lib/pedal";
 import { editedLangLines, songLangs } from "@/lib/multiling";
 
 type LiveApi = ReturnType<typeof useLive.getState>;
@@ -699,72 +700,41 @@ function Presenter() {
           .sort((a, b) => searchRank(sets[a]!, q) - searchRank(sets[b]!, q))
       : [];
 
+  // Next / Previous from the keyboard, a foot pedal or a clicker: the same
+  // keys and video handling as the phone remote (lib/pedal.ts). An arranged
+  // song steps through its arrangement, repeats included.
+  const stepLive = (dir: 1 | -1) => {
+    if (!liveSet || !liveSlide) return;
+    const arranged =
+      arrangesSongs && liveSet.kind === "song"
+        ? effectiveArrangement(liveSet.slides, arrangeBySet[liveSet.id], hiddenBySet[liveSet.id])
+        : null;
+    const here = { slideId: liveSlide.id, occ: live.slideOcc ?? 0 };
+    const to = stepInSet(liveSet.slides, here, dir, arranged, hiddenBySet[liveSet.id] ?? []);
+    if (to) live.go(liveSet.id, to.slideId, to.occ);
+  };
+  usePedal(
+    (a) => {
+      if ("video" in a) live.setVideoPlaying(a.video === "play");
+      else stepLive(a.step);
+    },
+    {
+      enabled: !!liveSet && !!liveSlide,
+      video: () => pedalVideo(liveSlide?.kind, isVideoPlaying(live), !!live.videoEnded),
+    },
+  );
+
+  // Escape: blackout.
   useEffect(() => {
+    if (!liveSet || !liveSlide) return;
     const handler = (e: KeyboardEvent) => {
-      if (!liveSet || !liveSlide) return;
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable) return;
-      // An arranged song steps through its arrangement, repeats included.
-      const arranged =
-        arrangesSongs && liveSet.kind === "song"
-          ? effectiveArrangement(liveSet.slides, arrangeBySet[liveSet.id], hiddenBySet[liveSet.id])
-          : null;
-      const seq = arranged ? arrangedSequence(liveSet.slides, arranged) : null;
-      const here = { slideId: liveSlide.id, occ: live.slideOcc ?? 0 };
-      const hidden = hiddenSlideIds(liveSet.slides, hiddenBySet[liveSet.id] ?? []);
-      const idx = liveSet.slides.findIndex((s) => s.id === liveSlide.id);
-      const advance = () => {
-        if (seq) {
-          const to = stepArranged(liveSet.slides, seq, here, 1);
-          if (to) live.go(liveSet.id, to.slideId, to.occ);
-          return;
-        }
-        let j = idx + 1;
-        while (j < liveSet.slides.length && hidden.has(liveSet.slides[j].id)) j++;
-        const next = liveSet.slides[j];
-        if (next) live.go(liveSet.id, next.id);
-      };
-
-      // Video slides intercept Space/→ for playback before advancing:
-      //  · not playing (and not finished) → play
-      //  · playing + Space → stop (pause); playing + → → next slide
-      //  · finished → next slide
-      if (liveSlide.kind === "video" && (e.key === " " || e.key === "ArrowRight")) {
-        e.preventDefault();
-        if (live.videoEnded) {
-          advance();
-        } else if (isVideoPlaying(live)) {
-          if (e.key === " ") live.setVideoPlaying(false);
-          else advance();
-        } else {
-          live.setVideoPlaying(true);
-        }
-        return;
-      }
-
-      if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
-        e.preventDefault();
-        advance();
-      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
-        e.preventDefault();
-        if (seq) {
-          const to = stepArranged(liveSet.slides, seq, here, -1);
-          if (to) live.go(liveSet.id, to.slideId, to.occ);
-          return;
-        }
-        let j = idx - 1;
-        while (j >= 0 && hidden.has(liveSet.slides[j].id)) j--;
-        const prev = liveSet.slides[j];
-        if (prev) live.go(liveSet.id, prev.id);
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        live.toggleBlackout();
-      }
+      if (e.key !== "Escape" || isTypingTarget(e.target)) return;
+      e.preventDefault();
+      live.toggleBlackout();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [liveSet, liveSlide, live, hiddenBySet, arrangesSongs, arrangeBySet]);
+  }, [liveSet, liveSlide, live]);
 
   // The playbar follows Stage Output's reports.
   useEffect(() => listenVideoTime(), []);

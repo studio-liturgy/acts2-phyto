@@ -27,14 +27,24 @@ export function isOpenOnTest(pathname: string, phoneScreen = false): boolean {
   if (pathname === "/login" || pathname === "/auth/callback" || pathname === "/auth/web")
     return true;
   if (pathname === "/legal" || pathname === "/terms" || pathname === "/privacy") return true;
-  // The screen link (Present from a phone) needs no sign in either.
-  return pathname.startsWith("/g/") || pathname.startsWith("/screen/");
+  // The screen link (Present from a phone) and the band link need no sign in
+  // either.
+  return isViewerPath(pathname);
 }
 
 /** Pages that only show what someone else is presenting (the /g live link,
- *  the screen link): no library sync runs on them. */
+ *  the screen link, the band link): no library sync runs on them. */
 export function isViewerPath(pathname: string): boolean {
-  return pathname.startsWith("/g/") || pathname.startsWith("/screen/");
+  return (
+    pathname.startsWith("/g/") || pathname.startsWith("/screen/") || pathname.startsWith("/band/")
+  );
+}
+
+/** Pages that follow someone else's presenting on a TV or a musician's
+ *  device (the output window, the screen link, the band link): no launch
+ *  animation, no library pictures kept on the device, no sync dialog. */
+export function isFollowPath(pathname: string): boolean {
+  return pathname === "/output" || pathname.startsWith("/screen/") || pathname.startsWith("/band/");
 }
 
 /** Origin for links meant for other people (live /g links, invite emails).
