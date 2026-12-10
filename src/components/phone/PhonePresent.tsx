@@ -8,6 +8,7 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
+  Guitar,
   Pause,
   Pencil,
   Play,
@@ -71,7 +72,9 @@ import { useNativeApp } from "@/hooks/use-native-app";
 import { useNoAccount } from "@/lib/no-account";
 import { useIsSignedIn } from "@/lib/authStore";
 import { useRemote } from "@/lib/remote-client";
-import { screenLinkUrl } from "@/lib/remote-protocol";
+import { usePedal } from "@/hooks/use-pedal";
+import { bandLinkUrl, screenLinkUrl } from "@/lib/remote-protocol";
+import { ChordChart } from "@/components/ChordChart";
 import {
   centredIndex,
   gatheringRun,
@@ -472,7 +475,7 @@ function RemoteView({ gatheringId, slug }: { gatheringId: string; slug: string }
     // Connected, the remote fills the screen itself and its Controls /
     // Settings tabs take the bottom bar's place.
     <PhoneScreen tab={showControls ? undefined : "present"} header={header} scroll={!showControls}>
-      {showControls ? <Deck gatheringId={gatheringId} /> : <ScreenLink slug={slug} />}
+      {showControls ? <Deck gatheringId={gatheringId} slug={slug} /> : <ScreenLink slug={slug} />}
     </PhoneScreen>
   );
 }
@@ -616,10 +619,132 @@ function ConfirmPill({
  *  Present and coming back keeps it. */
 let sharedBrowse = -1;
 /** The Controls view's open tab, kept the same way. */
-let sharedTab: "controls" | "settings" = "controls";
+type RemoteTab = "controls" | "chords" | "settings";
+let sharedTab: RemoteTab = "controls";
+
+/**
+ * The Chords tab: the live song as a chord chart for the person leading,
+ * following the slides as they go (a pedal, the arrows below, a tap on a
+ * line). Previous / Next stay in thumb reach for playing without a pedal.
+ */
+function RemoteChords({
+  run,
+  at,
+  liveAt,
+  arranged,
+  hidden,
+  go,
+  prev,
+  next,
+}: {
+  run: RunPos[];
+  /** The run position whose set to show: the live slide, else the browsed one. */
+  at: number;
+  liveAt: number;
+  arranged: Record<string, string[]>;
+  hidden: Record<string, string[]>;
+  go: (p: RunPos | null) => void;
+  prev: RunPos | null;
+  next: RunPos | null;
+}) {
+  const sets = useLibrary((s) => s.sets ?? NO_SETS);
+  const live = useLive();
+  const pos = run[at];
+  const set = pos ? sets[pos.setId] : undefined;
+  const isLiveSet = liveAt >= 0 && run[liveAt]?.slot === pos?.slot;
+  const ARROW =
+    "flex h-14 flex-1 items-center justify-center rounded-full bg-foreground text-background active:opacity-80 disabled:opacity-30";
+  return (
+    <div className="flex min-h-0 flex-1 flex-col duration-200 animate-in fade-in-0">
+      {set && set.kind === "song" ? (
+        <ChordChart
+          set={set}
+          arrangement={arranged[set.id]}
+          hidden={hidden[set.id]}
+          liveSlideId={isLiveSet ? live.slideId : null}
+          liveOcc={live.slideOcc}
+          onPick={(slideId, occ) =>
+            go(
+              run.find((p) => p.slot === pos.slot && p.slideId === slideId && p.occ === occ) ??
+                null,
+            )
+          }
+          className="flex-1"
+        />
+      ) : (
+        <p className="mono flex-1 px-6 py-16 text-center text-xs uppercase tracking-wider text-muted-foreground">
+          {set ? "Chords show here during songs." : "Nothing is live yet."}
+        </p>
+      )}
+      <div className="flex shrink-0 gap-3 px-4 pb-4 pt-2">
+        <button
+          type="button"
+          disabled={!prev}
+          onClick={() => go(prev)}
+          className={ARROW}
+          aria-label="Previous slide"
+          title="Previous slide"
+        >
+          <ChevronLeft className="h-8 w-8" />
+        </button>
+        <button
+          type="button"
+          disabled={!next}
+          onClick={() => go(next)}
+          className={ARROW}
+          aria-label="Next slide"
+          title="Next slide"
+        >
+          <ChevronRight className="h-8 w-8" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Settings: the band link, for the musicians to follow the chords on their
+ *  own phones and tablets. */
+function BandLinkRow({ slug }: { slug: string }) {
+  const url = typeof window !== "undefined" ? bandLinkUrl(window.location.origin, slug) : "";
+  const [copied, setCopied] = useState(false);
+  const canShare = typeof navigator !== "undefined" && !!navigator.share;
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-4">
+        <span className="mono text-[10px] uppercase tracking-wider">Band link</span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard.writeText(url);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 2000);
+            }}
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-foreground text-background transition active:opacity-80"
+            aria-label="Copy band link"
+          >
+            {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+          </button>
+          {canShare && (
+            <button
+              type="button"
+              onClick={() => navigator.share({ url }).catch(() => {})}
+              className="mono rounded-full border border-foreground px-3 py-1.5 text-[10px] uppercase tracking-wider active:bg-foreground/15"
+            >
+              Share
+            </button>
+          )}
+        </div>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Musicians open this to follow the chords as you go, each in their own key.
+      </p>
+    </div>
+  );
+}
 
 /** Once a screen has connected: the remote. */
-function Deck({ gatheringId }: { gatheringId: string }) {
+function Deck({ gatheringId, slug }: { gatheringId: string; slug?: string }) {
   const g = useLibrary((s) => s.gatherings[gatheringId]);
   const sets = useLibrary((s) => s.sets ?? NO_SETS);
   const hidden = useGatheringSections((s) => s.hidden[gatheringId]) ?? NONE;
@@ -643,11 +768,22 @@ function Deck({ gatheringId }: { gatheringId: string }) {
     haptic("firm");
     live.go(p.setId, p.slideId, p.occ);
   };
+  // A foot pedal or page turner paired with this phone: Next / Previous,
+  // hands free, the same as the big arrows.
+  usePedal((step) => go(stepRun(run, liveAt, step)));
 
   return (
     <>
       <MediaAutoAdvance />
-      <Controls setIds={setIds} run={run} liveAt={liveAt} go={go} />
+      <Controls
+        setIds={setIds}
+        run={run}
+        liveAt={liveAt}
+        go={go}
+        arranged={arranged}
+        hidden={hidden}
+        slug={slug}
+      />
     </>
   );
 }
@@ -789,11 +925,20 @@ function Controls({
   run,
   liveAt,
   go,
+  arranged,
+  hidden,
+  slug,
 }: {
   setIds: string[];
   run: RunPos[];
   liveAt: number;
   go: (p: RunPos | null) => void;
+  /** The gathering's song arrangements and hidden sections, by set id: the
+   *  Chords tab plays each song in the same order as the slides. */
+  arranged: Record<string, string[]>;
+  hidden: Record<string, string[]>;
+  /** The share slug the screens (and the band link) follow, when connected. */
+  slug?: string;
 }) {
   const sets = useLibrary((s) => s.sets ?? NO_SETS);
   const live = useLive();
@@ -802,7 +947,7 @@ function Controls({
   const opening = () =>
     sharedBrowse >= 0 && sharedBrowse < run.length ? sharedBrowse : Math.max(0, liveAt);
   const [browse, setBrowse] = useState(opening);
-  const [tab, setTab] = useState<"controls" | "settings">(() => sharedTab);
+  const [tab, setTab] = useState<RemoteTab>(() => sharedTab);
   useEffect(() => {
     sharedTab = tab;
   }, [tab]);
@@ -862,6 +1007,14 @@ function Controls({
     centreOn(opening(), false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // The Chords tab hides the slide row; coming back, it opens on the live
+  // slide again (it may have moved on several slides meanwhile).
+  const prevTab = useRef(tab);
+  useLayoutEffect(() => {
+    if (prevTab.current === "chords" && tab !== "chords") centreOn(Math.max(0, liveAt), false);
+    prevTab.current = tab;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
   // A new live slide (a tap, Previous / Next, a section): the row follows it.
   const prevLive = useRef(liveAt);
   useEffect(() => {
@@ -950,7 +1103,7 @@ function Controls({
         </p>
       ) : (
         <>
-          <div className="shrink-0">
+          <div className={tab === "chords" ? "hidden" : "shrink-0"}>
             {/* One row of slides, the browsed one in the middle and its
               neighbours faded, each section's slides on one band of its
               colour. Swiping only looks; a tap puts it live. */}
@@ -1022,8 +1175,20 @@ function Controls({
               key="settings"
               className="min-h-0 flex-1 overflow-y-auto pb-8 duration-200 animate-in fade-in-0"
             >
-              <RemoteSettings set={browsedSet} />
+              <RemoteSettings set={browsedSet} slug={slug} />
             </div>
+          ) : tab === "chords" ? (
+            <RemoteChords
+              key="chords"
+              run={run}
+              at={liveAt >= 0 ? liveAt : shown}
+              liveAt={liveAt}
+              arranged={arranged}
+              hidden={hidden}
+              go={go}
+              prev={prev}
+              next={next}
+            />
           ) : (
             // The mock-ups: a band for the sections (or the video's
             // playbar), then four big circles, (edit) Clear / (arrow)
@@ -1150,6 +1315,7 @@ function Controls({
             {(
               [
                 ["controls", "Controls", RemoteIcon],
+                ["chords", "Chords", Guitar],
                 ["settings", "Settings", Settings],
               ] as const
             ).map(([v, label, Icon]) => (
@@ -1269,7 +1435,7 @@ function QuickEdit({
  * changes the setting itself, as on desktop, and reaches the screen on the
  * next slide or a tap on the live one.
  */
-function RemoteSettings({ set }: { set: PhytoSet | undefined }) {
+function RemoteSettings({ set, slug }: { set: PhytoSet | undefined; slug?: string }) {
   const fadeMs = useLibrary((s) => s.fadeMs);
   const setFadeMs = useLibrary((s) => s.setFadeMs);
   const kind = set?.kind;
@@ -1301,6 +1467,7 @@ function RemoteSettings({ set }: { set: PhytoSet | undefined }) {
           <span className="text-xs text-muted-foreground">s</span>
         </div>
       </div>
+      {slug && <BandLinkRow slug={slug} />}
       {kind === "media" && set && (
         <div className="flex items-center justify-between gap-4">
           <span className={LABEL}>Auto advance</span>
