@@ -18,6 +18,12 @@ export interface RemoteMeta {
   scriptureTemplate?: SetTemplate;
   background: Background;
   fadeMs: number;
+  /** Song arrangements in this gathering (ordered section keys), by set id,
+   *  so the band's chord charts play each song in the same order. Optional:
+   *  screens only ever show the live slide and don't need it. */
+  arranged?: Record<string, string[]>;
+  /** Sections hidden in this gathering, by set id (see `arranged`). */
+  hidden?: Record<string, string[]>;
 }
 
 /** The live state a screen needs (the presenter's live snapshot). */
@@ -145,8 +151,14 @@ export function parseMessage<T extends { t: string }>(raw: unknown): T | null {
 }
 
 /** The room address for a share slug (same host as the page). */
-export function roomPath(slug: string, role: "remote" | "screen"): string {
+export function roomPath(slug: string, role: "remote" | "screen" | "band"): string {
   return `/screen-room/${encodeURIComponent(slug)}?role=${role}`;
+}
+
+/** The band link for a share slug: the live song as a chord chart that
+ *  follows the slides, for the musicians (see routes/band.$slug.tsx). */
+export function bandLinkUrl(origin: string, slug: string): string {
+  return `${origin}/band/${slug}`;
 }
 
 /** The screen link for a share slug, on this site (phytoexp.live on test:

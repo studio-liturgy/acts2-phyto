@@ -6,7 +6,7 @@
 
 import { create } from "zustand";
 import { supabase } from "./supabase";
-import { useLibrary, useLive } from "./store";
+import { useGatheringSections, useLibrary, useLive } from "./store";
 import {
   parseMessage,
   reconnectDelay,
@@ -125,6 +125,9 @@ function syncDeck() {
     scriptureTemplate: lib.scriptureTemplate,
     background: lib.background,
     fadeMs: lib.fadeMs,
+    // For the band's chord charts: each song in this gathering's order.
+    arranged: useGatheringSections.getState().arranged[g.id] ?? {},
+    hidden: useGatheringSections.getState().hidden[g.id] ?? {},
   };
   const metaJson = JSON.stringify(meta);
   if (metaJson !== lastMeta) {
@@ -308,7 +311,11 @@ export const useRemote = create<RemoteStore>((set, get) => ({
       slug,
       gatheringId,
     });
-    unsubs = [useLibrary.subscribe(scheduleSync), useLive.subscribe(() => syncLive())];
+    unsubs = [
+      useLibrary.subscribe(scheduleSync),
+      useGatheringSections.subscribe(scheduleSync),
+      useLive.subscribe(() => syncLive()),
+    ];
     document.addEventListener("visibilitychange", onVisible);
     connect();
   },

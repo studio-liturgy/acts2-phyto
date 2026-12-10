@@ -24,7 +24,10 @@ import { canDrive, type RoomOwner } from "../lib/screen-auth";
  * are answered without waking it.
  */
 
-type Role = "remote" | "screen";
+/** A band socket (/band/<slug>, the musicians' chord charts) gets everything
+ *  a screen gets, but isn't a screen: it doesn't count toward the remote's
+ *  "a screen has connected", and it sends nothing back. */
+type Role = "remote" | "screen" | "band";
 interface Attachment {
   role: Role;
   authed: boolean;
@@ -47,8 +50,8 @@ export class ScreenRoom extends DurableObject {
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("Expected a WebSocket upgrade", { status: 426 });
     }
-    const role: Role =
-      new URL(request.url).searchParams.get("role") === "remote" ? "remote" : "screen";
+    const asked = new URL(request.url).searchParams.get("role");
+    const role: Role = asked === "remote" ? "remote" : asked === "band" ? "band" : "screen";
     const owner = request.headers.get("x-room-owner");
     if (owner) await this.ctx.storage.put(OWNER, JSON.parse(owner) as RoomOwner);
 
@@ -57,16 +60,14 @@ export class ScreenRoom extends DurableObject {
     const server = pair[1];
     this.ctx.acceptWebSocket(server, [role]);
     server.serializeAttachment({ role, authed: false } satisfies Attachment);
-    if (role === "screen") {
-      await this.replay(server);
-      this.sendScreenCount();
-    }
+    if (role !== "remote") await this.replay(server);
+    if (role === "screen") this.sendScreenCount();
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
     const att = ws.deserializeAttachment() as Attachment | null;
-    if (!att) return;
+    if (!att || att.role === "band") return;
     if (att.role === "screen") {
       const m = parseMessage<ScreenToRoom>(raw);
       if (m?.t === "ended") this.toRemotes({ t: "ended", nonce: m.nonce });
@@ -188,9 +189,11 @@ export class ScreenRoom extends DurableObject {
     this.toRemotes({ t: "screens", n: this.screens(except).length });
   }
 
+  /** To every watcher: the screens and the band's chord charts. */
   private toScreens(m: RoomToScreen) {
     const text = JSON.stringify(m);
     for (const s of this.screens()) trySend(s, text);
+    for (const s of this.ctx.getWebSockets("band")) trySend(s, text);
   }
 
   private toRemotes(m: RoomToRemote) {
