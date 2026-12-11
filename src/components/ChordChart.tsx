@@ -123,7 +123,7 @@ export function ChordChart({
                         chords={chordView}
                         show={!!chords}
                         className="leading-relaxed"
-                        chordClassName="text-[0.85em] font-bold text-[var(--brand-orange)]"
+                        chordClassName="mono text-[0.85em] font-bold text-[var(--brand-orange)]"
                       />
                     ))}
                   </div>
