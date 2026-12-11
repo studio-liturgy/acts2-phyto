@@ -79,7 +79,9 @@ import { ChordChart } from "@/components/ChordChart";
 import {
   centredIndex,
   gatheringRun,
+  remapRunIndex,
   runIndex,
+  runKey,
   slotSections,
   stepRun,
   type RunPos,
@@ -933,7 +935,8 @@ function SectionRow({
   );
 }
 
-function Controls({
+// Exported for its tests (remote-controls.test.tsx).
+export function Controls({
   setIds,
   run,
   liveAt,
@@ -985,12 +988,20 @@ function Controls({
   // A new live slide hides it in the same render, before the glide starts.
   // While the row follows a new live slide, reset stays off the whole way
   // (it lit up and faded on every Next); a finger on the row ends that.
+  // The live slide by what it is, not where it sits in the run: an edit to
+  // an earlier song moves every later slide's index without a new slide
+  // going live, and following the index yanked the row back mid-browse.
+  const liveKey = liveAt >= 0 && run[liveAt] ? runKey(run[liveAt]) : null;
   const [following, setFollowing] = useState(false);
-  const [seenLive, setSeenLive] = useState(liveAt);
-  if (seenLive !== liveAt) {
-    setSeenLive(liveAt);
+  // A song tab tapped on the Chords tab (a run index); null follows the live
+  // slide. The slide row is hidden there, so it can't carry the pick.
+  const [chordsPick, setChordsPick] = useState<number | null>(null);
+  const [seenLive, setSeenLive] = useState(liveKey);
+  if (seenLive !== liveKey) {
+    setSeenLive(liveKey);
     setSettled(false);
-    setFollowing(liveAt >= 0);
+    setFollowing(liveKey !== null);
+    setChordsPick(null);
   }
   useEffect(
     () => () => {
@@ -1024,18 +1035,43 @@ function Controls({
   // slide again (it may have moved on several slides meanwhile).
   const prevTab = useRef(tab);
   useLayoutEffect(() => {
-    if (prevTab.current === "chords" && tab !== "chords") centreOn(Math.max(0, liveAt), false);
+    if (prevTab.current === "chords" && tab !== "chords") {
+      setChordsPick(null);
+      centreOn(Math.max(0, liveAt), false);
+    }
     prevTab.current = tab;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
   // A new live slide (a tap, Previous / Next, a section): the row follows it.
-  const prevLive = useRef(liveAt);
+  const prevLive = useRef(liveKey);
   useEffect(() => {
-    if (liveAt >= 0 && liveAt !== prevLive.current) centreOn(liveAt, true);
+    if (liveKey !== null && liveKey !== prevLive.current) centreOn(liveAt, true);
     else settleSoon(150);
-    prevLive.current = liveAt;
+    prevLive.current = liveKey;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveAt]);
+  }, [liveKey]);
+  // The run rebuilt (a song edited, added or taken out): the row, and the
+  // Chords tab's pick, stay on the same slides wherever those now sit.
+  const runSig = useMemo(() => run.map(runKey).join("|"), [run]);
+  const prevRun = useRef(run);
+  useLayoutEffect(() => {
+    const before = prevRun.current;
+    prevRun.current = run;
+    if (before === run) return;
+    const at = remapRunIndex(before, run, target ?? browse);
+    if (at >= 0) {
+      sharedBrowse = at;
+      setBrowse(at);
+      setTarget(null);
+      centreOn(at, false);
+    }
+    setChordsPick((p) => {
+      if (p === null) return null;
+      const q = remapRunIndex(before, run, p);
+      return q >= 0 ? q : null;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runSig]);
   const onScroll = () => {
     const row = rowRef.current;
     if (!row) return;
@@ -1062,6 +1098,9 @@ function Controls({
   // What the controls show: the glide's destination while gliding.
   const shown = target ?? browse;
   const browsed = run[shown];
+  // The Chords tab's song: the one picked there, else the live one.
+  const chordsAt = chordsPick ?? (liveAt >= 0 ? liveAt : shown);
+  const onChords = tab === "chords";
   const browsedSet = browsed ? sets[browsed.setId] : undefined;
   const playing = isVideoPlaying(live);
   const prev = stepRun(run, liveAt, -1);
@@ -1170,16 +1209,23 @@ function Controls({
           <SetTabs
             setIds={setIds}
             sets={sets}
-            activeSlot={browsed?.slot ?? -1}
-            onReset={() => centreOn(liveAt, true)}
+            activeSlot={(onChords ? run[chordsAt] : browsed)?.slot ?? -1}
+            onReset={() => (onChords ? setChordsPick(null) : centreOn(liveAt, true))}
             // Off only once the row rests on the live slide: never flickering
-            // off and on while slides scroll past.
-            resetDim={liveAt < 0 || following || (settled && shown === liveAt)}
+            // off and on while slides scroll past. On the Chords tab, off
+            // while the chart follows the live song.
+            resetDim={
+              liveAt < 0 ||
+              (onChords ? chordsPick === null : following || (settled && shown === liveAt))
+            }
             onPick={(slot) => {
               const i = run.findIndex((p) => p.slot === slot);
               if (i >= 0) {
                 haptic("tap");
-                centreOn(i, true);
+                // The Chords tab shows that song's chart; Controls glides the
+                // slide row to it. Neither puts anything live.
+                if (onChords) setChordsPick(i);
+                else centreOn(i, true);
               }
             }}
           />
@@ -1194,7 +1240,7 @@ function Controls({
             <RemoteChords
               key="chords"
               run={run}
-              at={liveAt >= 0 ? liveAt : shown}
+              at={chordsAt}
               liveAt={liveAt}
               arranged={arranged}
               hidden={hidden}
@@ -1561,6 +1607,7 @@ function SetTabs({
               type="button"
               disabled={empty}
               onClick={() => onPick(slot)}
+              aria-current={slot === activeSlot ? "true" : undefined}
               className={`shrink-0 whitespace-nowrap border-t-[3px] px-4 pb-3 pt-2.5 text-sm transition-colors disabled:opacity-40 ${
                 slot === activeSlot
                   ? "border-foreground text-foreground"

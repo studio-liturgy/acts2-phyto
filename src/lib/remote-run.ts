@@ -73,6 +73,29 @@ export function runIndex(
   return run.findIndex((p) => p.setId === live.setId && p.slideId === live.slideId);
 }
 
+/** A run position's identity across rebuilds: the same slide of the same
+ *  set and repeat, wherever an edit earlier in the gathering moved it. */
+export function runKey(p: RunPos): string {
+  return `${p.setId}:${p.slideId}:${p.occ}`;
+}
+
+/** Where the slide at `i` of `before` sits in `after`: the same set, slide
+ *  and repeat (the nearest when a set appears twice), else the same index
+ *  kept in range. -1 stays -1. */
+export function remapRunIndex(before: RunPos[], after: RunPos[], i: number): number {
+  if (i < 0 || after.length === 0) return -1;
+  const p = before[i];
+  if (p) {
+    const k = runKey(p);
+    let best = -1;
+    after.forEach((q, j) => {
+      if (runKey(q) === k && (best < 0 || Math.abs(j - i) < Math.abs(best - i))) best = j;
+    });
+    if (best >= 0) return best;
+  }
+  return Math.min(i, after.length - 1);
+}
+
 /** The slide one step forward or back from `at` (-1 = nothing live: Next
  *  starts at the first slide, Previous does nothing), or null at either end. */
 export function stepRun(run: RunPos[], at: number, dir: 1 | -1): RunPos | null {
