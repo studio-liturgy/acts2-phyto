@@ -10,6 +10,7 @@ import {
   lyricCaretForStoredLine,
   chordRowsToInline,
   clearChordsAtBoxOffset,
+  barLineChords,
   chordStreamToInline,
   chordToNumber,
   diatonicChords,
@@ -339,6 +340,94 @@ describe("chordStreamToInline (WorshipTogether layout)", () => {
     expect(chordStreamToInline("Chorus\n  \nThe \nG \nword")).toBe("[Chorus]\nThe (G)word");
     // Not a section name, so it stays a lyric.
     expect(chordStreamToInline("Hello there\n  \nThe \nG \nword")).toBe("Hello there\nThe (G)word");
+  });
+});
+
+describe("chordStreamToInline: mid-word chords, bars and optional chords", () => {
+  // From WorshipTogether's "Christmas Sanctus". The indent on " G " says a
+  // line starts there; "ho-" + "G " + "ly" is one word with a chord inside it,
+  // which the trailing-space fallback alone split into two lines.
+  const SANCTUS = [
+    "Intro",
+    " |G ///|Bm ///|G ///|Bm ///|   ",
+    "Verse 1",
+    " G ",
+    "Holy, holy, ",
+    "D/F# ",
+    "ho-",
+    "G ",
+    "ly, ",
+    " C ",
+    "In a manger ",
+    "G ",
+    "lowly",
+    " D/F# ",
+    "Christ the Son now ",
+    "Em ",
+    "veiled in ",
+    "D ",
+    "flesh",
+    "  ",
+    "In ",
+    "D/A ",
+    "our hu",
+    "A ",
+    "mani",
+    "D ",
+    "ty",
+    " Am7 ",
+    "Hail His ",
+    "D/F# ",
+    "majes",
+    "(Ab) ",
+    "ty",
+    "  ",
+    "Verse 2",
+    " C ",
+    "   Sings the virgin ",
+    "G ",
+    "Mary",
+    "  ",
+    "Outro",
+    " |G ///|Bm ///|G ///|Bm ///|G",
+  ].join("\n");
+
+  it("trusts the indent for line starts, keeps words whole, and reads bars", () => {
+    expect(normaliseChordSheet(SANCTUS)).toBe(
+      [
+        "[Intro]",
+        "(G) (Bm) (G) (Bm)",
+        "[Verse 1]",
+        "(G)Holy, holy, (D/F#)ho(G)ly,",
+        "(C)In a manger (G)lowly",
+        "(D/F#)Christ the Son now (Em)veiled in (D)flesh",
+        "In (D/A)our hu(A)mani(D)ty",
+        "(Am7)Hail His (D/F#)majes(Ab)ty",
+        "[Verse 2]",
+        "(C)Sings the virgin (G)Mary",
+        "[Outro]",
+        "(G) (Bm) (G) (Bm) (G)",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps the old trailing-space reading when nothing is indented", () => {
+    expect(chordStreamToInline("The \nG \nsplendor\nC \nNew line")).toBe(
+      "The (G)splendor\n(C)New line",
+    );
+  });
+
+  it("reads bar lines only when every token is a chord or a beat mark", () => {
+    expect(barLineChords("|G ///|Bm ///|")).toEqual(["G", "Bm"]);
+    expect(barLineChords("| C / / / | Am7 % | x2")).toEqual(["C", "Am7"]);
+    expect(barLineChords("G ///")).toBeNull();
+    expect(barLineChords("|Hello there|")).toBeNull();
+  });
+
+  it("turns bar lines in a column sheet into instrumental lines", () => {
+    expect(normaliseChordSheet("|G ///|C ///|\nG       C\nAmazing grace\nD\nhow sweet")).toBe(
+      "(G) (C)\n(G)Amazing (C)grace\n(D)how sweet",
+    );
   });
 });
 

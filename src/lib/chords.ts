@@ -1185,6 +1185,42 @@ export function readChordRows(box: string, previous: string, opts: ChordRowOpts 
 }
 
 /**
+ * The chords on a line of a one-chord-per-line stream, or null when the line
+ * isn't one. Like `isChordRow`, plus a chord in round brackets — how these
+ * sites mark an optional or passing chord, "(Ab)". The brackets are dropped:
+ * the inline format already spends them on every chord, so there is no way to
+ * keep "optional" apart, and leaving them on would read as a lyric.
+ */
+function streamChords(line: string, opts: { numbers?: boolean } = {}): string[] | null {
+  const tokens = line.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+  const ok = (t: string) => isChordToken(t) || (opts.numbers === true && isNumberToken(t));
+  const chords = tokens.map((t) => {
+    const bare = /^\((.+)\)$/.exec(t)?.[1] ?? t;
+    return ok(bare) ? bare : null;
+  });
+  return chords.every((c) => c !== null) ? (chords as string[]) : null;
+}
+
+/**
+ * The chords in a bar-notation line — "|G ///|Bm ///|", the way charts write
+ * an intro or turnaround — or null when the line isn't one. The slashes are
+ * beat marks, not chords, so they are dropped; what's left must be nothing
+ * but chords, and there must be at least one bar line, so a lyric that
+ * happens to hold a "/" is never mistaken for one.
+ */
+export function barLineChords(line: string, opts: { numbers?: boolean } = {}): string[] | null {
+  const t = line.trim();
+  if (!t.includes("|")) return null;
+  const tokens = t
+    .split(/[|\s]+/)
+    .filter((tok) => tok !== "" && !/^[/%.]+$/.test(tok) && !/^x\d+$/i.test(tok));
+  if (tokens.length === 0) return null;
+  const ok = (tok: string) => isChordToken(tok) || (opts.numbers === true && isNumberToken(tok));
+  return tokens.every(ok) ? tokens : null;
+}
+
+/**
  * Whether the text uses the one-chord-per-line layout that WorshipTogether,
  * SongSelect and similar sites produce when copied: each chord on its own line
  * with the lyric split into runs around it.
@@ -1202,14 +1238,23 @@ export function looksLikeChordStream(text: string, opts: { numbers?: boolean } =
   let hits = 0;
   for (let i = 1; i < lines.length; i++) {
     const prev = lines[i - 1];
-    if (!isChordRow(lines[i], opts)) continue;
-    if (prev.trim() !== "" && !isChordRow(prev, opts) && /\s$/.test(prev)) hits++;
+    if (!streamChords(lines[i], opts)) continue;
+    if (prev.trim() !== "" && !streamChords(prev, opts) && /\s$/.test(prev)) hits++;
   }
   return hits >= 2;
 }
 
 /**
  * Fold the one-chord-per-line layout into the inline bracket format.
+ *
+ * Where a lyric line breaks is the hard part. WorshipTogether says it
+ * outright: the chord that opens a line is copied indented (" G "), and one
+ * inside a line is not ("G "); a line that opens on a lyric gets an indented
+ * blank ("  ") in the chord's place. When a paste shows both kinds of chord,
+ * that indent is trusted. Otherwise the fallback is the run before the chord:
+ * a trailing space means the chord sits inside the line. The fallback gets
+ * mid-word chords wrong — "ho-" + G + "ly" has no space anywhere, so it read
+ * as two lines — which is why the indent wins whenever it's there.
  *
  * A number stream carries no key of its own, so `key` picks what the pasted
  * degrees are interpreted relative to — every stored chord is always a
@@ -1226,11 +1271,20 @@ export function chordStreamToInline(
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const out: string[] = [];
   let buf = "";
+  // Whether buf holds any lyric yet, or only the chords that open the line.
+  let lyricStarted = false;
+
+  const indented = (raw: string) => /^\s/.test(raw);
+  const chordRows = lines.filter((l) => streamChords(l, opts));
+  const trustIndent = chordRows.some(indented) && chordRows.some((l) => !indented(l));
 
   const flush = () => {
-    const line = buf.replace(/\s+$/, "");
+    // "ho-" + G + "ly" is one word the site split to hang a chord on; the
+    // hyphen is a chart artefact that would otherwise be projected.
+    const line = buf.replace(/\s+$/, "").replace(/(\p{L})-((?:\([^()]*\))+)(?=\p{L})/gu, "$1$2");
     if (line) out.push(line);
     buf = "";
+    lyricStarted = false;
   };
 
   for (const raw of lines) {
@@ -1238,14 +1292,19 @@ export function chordStreamToInline(
       flush();
       continue;
     }
-    if (isChordRow(raw, opts)) {
-      // The run before this one ended cleanly, so the chord opens a new line.
-      if (buf !== "" && !/\s$/.test(buf)) flush();
-      buf += raw
-        .trim()
-        .split(/\s+/)
-        .map((c) => `(${toChord(c)})`)
-        .join("");
+    const bars = barLineChords(raw, opts);
+    if (bars) {
+      // An intro or turnaround: an instrumental line of its own, which
+      // projects nothing but keeps the chords for the band.
+      flush();
+      out.push(bars.map((c) => `(${toChord(c)})`).join(" "));
+      continue;
+    }
+    const chords = streamChords(raw, opts);
+    if (chords) {
+      const opensLine = trustIndent ? indented(raw) : buf !== "" && !/\s$/.test(buf);
+      if (opensLine) flush();
+      buf += chords.map((c) => `(${toChord(c)})`).join("");
       continue;
     }
     const labelled = bracketSectionLabel(raw);
@@ -1254,7 +1313,9 @@ export function chordStreamToInline(
       out.push(labelled);
       continue;
     }
-    buf += raw;
+    // A line's first lyric run can carry the indent the site set it with.
+    buf += lyricStarted ? raw : raw.replace(/^\s+/, "");
+    lyricStarted = true;
   }
   flush();
   return out.join("\n");
@@ -1374,7 +1435,19 @@ export function normaliseChordSheet(text: string): string {
   if (looksLikeChordStream(text)) return chordStreamToInline(text);
   if (looksLikeNumberChordStream(text))
     return chordStreamToInline(text, { numbers: true, key: "C" });
-  if (looksLikeChordSheet(text)) return chordRowsToInline(text);
+  if (looksLikeChordSheet(text)) {
+    // Bar-notation lines ("|G ///|C ///|") become instrumental lines first;
+    // chordRowsToInline would otherwise keep them as a lyric and project them.
+    const barred = text
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((line) => {
+        const bars = barLineChords(line);
+        return bars ? bars.map((c) => `(${c})`).join(" ") : line;
+      })
+      .join("\n");
+    return chordRowsToInline(barred);
+  }
   return text;
 }
 
