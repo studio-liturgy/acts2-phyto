@@ -103,6 +103,23 @@ export function stepRun(run: RunPos[], at: number, dir: 1 | -1): RunPos | null {
   return run[at + dir] ?? null;
 }
 
+/** Past either end of the live set, in a gathering: the next set's first
+ *  slide or the previous set's last, in play order (what a pedal on the
+ *  desktop presenter steps to at the end of a song). Null when the live
+ *  slide isn't in the run or there's nothing further that way. */
+export function crossSet(
+  run: RunPos[],
+  live: { setId: string | null; slideId: string | null; slideOcc?: number },
+  dir: 1 | -1,
+): RunPos | null {
+  const at = runIndex(run, live);
+  if (at < 0) return null;
+  const slot = run[at].slot;
+  let j = at;
+  while (run[j] && run[j].slot === slot) j += dir;
+  return run[j] ?? null;
+}
+
 /** The item whose centre is nearest the middle of a horizontal scroller, from
  *  each item's left edge and width (scroll coordinates) and the scroller's
  *  scrollLeft and width. */

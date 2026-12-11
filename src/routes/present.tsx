@@ -94,6 +94,7 @@ import {
   visibleSections,
   stepInSet,
 } from "@/lib/arrangements";
+import { crossSet, gatheringRun } from "@/lib/remote-run";
 import { ArrangementRow } from "@/components/ArrangementRow";
 import { hideDragGhost } from "@/lib/drag-ghost";
 import { PhoneViewer, ViewerSettings } from "@/components/PhoneViewer";
@@ -711,7 +712,21 @@ function Presenter() {
         : null;
     const here = { slideId: liveSlide.id, occ: live.slideOcc ?? 0 };
     const to = stepInSet(liveSet.slides, here, dir, arranged, hiddenBySet[liveSet.id] ?? []);
-    if (to) live.go(liveSet.id, to.slideId, to.occ);
+    if (to) {
+      live.go(liveSet.id, to.slideId, to.occ);
+      return;
+    }
+    // Past the end of the set, in a gathering: on into the next one (or back
+    // to the previous one's last slide), so a pedal never stops between
+    // songs. The same play order the phone remote steps through.
+    if (!activeGathering) return;
+    const run = gatheringRun(activeGathering.setIds, sets, arrangeBySet, hiddenBySet);
+    const next = crossSet(
+      run,
+      { setId: liveSet.id, slideId: here.slideId, slideOcc: here.occ },
+      dir,
+    );
+    if (next) live.go(next.setId, next.slideId, next.occ);
   };
   usePedal(
     (a) => {

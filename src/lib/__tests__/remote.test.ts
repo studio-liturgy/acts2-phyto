@@ -13,6 +13,7 @@ import {
 } from "../remote-protocol";
 import {
   centredIndex,
+  crossSet,
   gatheringRun,
   remapRunIndex,
   runIndex,
@@ -232,5 +233,39 @@ describe("remapRunIndex", () => {
     expect(remapRunIndex(before, gone, 3)).toBe(1);
     expect(remapRunIndex(before, [], 3)).toBe(-1);
     expect(remapRunIndex(before, after, -1)).toBe(-1);
+  });
+});
+
+describe("crossSet", () => {
+  // The desktop presenter's pedal at either end of a song: on into the next
+  // item of the gathering, or back to the previous one's last slide.
+  const a = song("a", [lyric("a1", "Verse"), lyric("a2", "Chorus")]);
+  const b = song("b", [lyric("b1"), lyric("b2")]);
+  const v: PhytoSet = { ...song("v", [lyric("v1")]), kind: "media" };
+  const sets = { a, b, v };
+  const at = (setId: string, slideId: string, slideOcc = 0) => ({ setId, slideId, slideOcc });
+
+  it("steps from a song's last slide to the next item's first", () => {
+    const run = gatheringRun(["a", "v", "b"], sets);
+    expect(crossSet(run, at("a", "a2"), 1)).toMatchObject({ setId: "v", slideId: "v1" });
+    expect(crossSet(run, at("v", "v1"), 1)).toMatchObject({ setId: "b", slideId: "b1" });
+  });
+
+  it("steps back to the previous item's last slide", () => {
+    const run = gatheringRun(["a", "v", "b"], sets);
+    expect(crossSet(run, at("b", "b1"), -1)).toMatchObject({ setId: "v", slideId: "v1" });
+    expect(crossSet(run, at("v", "v1"), -1)).toMatchObject({ setId: "a", slideId: "a2" });
+  });
+
+  it("lands on the last slide as arranged, repeats included", () => {
+    const run = gatheringRun(["a", "b"], sets, { a: ["Verse#0", "Chorus#0", "Chorus#0"] });
+    expect(crossSet(run, at("b", "b1"), -1)).toMatchObject({ slideId: "a2", occ: 1 });
+  });
+
+  it("stops at either end of the gathering, and outside it", () => {
+    const run = gatheringRun(["a", "b"], sets);
+    expect(crossSet(run, at("b", "b2"), 1)).toBeNull();
+    expect(crossSet(run, at("a", "a1"), -1)).toBeNull();
+    expect(crossSet(run, at("v", "v1"), 1)).toBeNull();
   });
 });
