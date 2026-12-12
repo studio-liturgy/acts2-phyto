@@ -81,6 +81,14 @@ describe("playedSlides", () => {
   it("is the written order by default", () => {
     expect(ids(playedSlides(song, ctx()))).toEqual(["v", "c", "b"]);
   });
+  it("leaves out chord-only slides, which would export blank", () => {
+    const withIntro = set("wi", "song", [
+      { id: "i", section: "Intro", lines: ["(G) (Bm)"] },
+      { id: "v", section: "Verse", lines: ["(G)Holy, holy"] },
+    ]);
+    expect(ids(playedSlides(withIntro, ctx()))).toEqual(["v"]);
+    expect(setExportSlides(withIntro, songTpl, scriptureTpl).map((e) => e.slide.id)).toEqual(["v"]);
+  });
   it("leaves out sections hidden with the eye", () => {
     expect(ids(playedSlides(song, ctx({ hidden: { song: ["Bridge#0"] } })))).toEqual(["v", "c"]);
     expect(ids(playedSlides(scripture, ctx({ hidden: { scr: ["John 3:17#0"] } })))).toEqual(["s1"]);

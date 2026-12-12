@@ -561,6 +561,19 @@ export function isChordOnlyLine(line: string): boolean {
   return chords.length > 0 && text === "";
 }
 
+/**
+ * True when a song slide holds chords and nothing else: an intro, turnaround
+ * or outro written as instrumental lines. Every projected surface strips
+ * chords, so it would go up as a blank screen; presenting steps over it and
+ * exports leave it out. It stays in the song itself, which is what keeps it
+ * on the band's phone view.
+ */
+export function isInstrumentalSlide(slide: { kind?: string; lines?: string[] }): boolean {
+  if (slide.kind !== "lyric") return false;
+  const lines = (slide.lines ?? []).map((l) => l.trim()).filter(Boolean);
+  return lines.length > 0 && lines.every(isChordOnlyLine);
+}
+
 /** True when any line of a song carries at least one chord. */
 export function hasChords(text: string): boolean {
   return text.split("\n").some((line) => parseChordLine(line).chords.length > 0);

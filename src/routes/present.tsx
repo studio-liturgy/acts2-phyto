@@ -79,6 +79,7 @@ import {
   reapplyChords,
   transposeLyrics,
   guessKey,
+  isInstrumentalSlide,
 } from "@/lib/chords";
 import { stripInlineFormat } from "@/lib/inline-format";
 import { searchRank } from "@/lib/set-search";
@@ -710,9 +711,16 @@ function Presenter() {
         arrangesSongs && liveSet.kind === "song"
           ? effectiveArrangement(liveSet.slides, arrangeBySet[liveSet.id], hiddenBySet[liveSet.id])
           : null;
-      const seq = arranged ? arrangedSequence(liveSet.slides, arranged) : null;
+      // A chord-only slide (an intro, a turnaround) would project as a blank
+      // screen, so the keys step over it like a hidden section. It stays in
+      // the song, and on the band's phones.
+      const instrumental = new Set(liveSet.slides.filter(isInstrumentalSlide).map((s) => s.id));
+      const seq = arranged
+        ? arrangedSequence(liveSet.slides, arranged).filter((p) => !instrumental.has(p.slideId))
+        : null;
       const here = { slideId: liveSlide.id, occ: live.slideOcc ?? 0 };
       const hidden = hiddenSlideIds(liveSet.slides, hiddenBySet[liveSet.id] ?? []);
+      for (const id of instrumental) hidden.add(id);
       const idx = liveSet.slides.findIndex((s) => s.id === liveSlide.id);
       const advance = () => {
         if (seq) {
@@ -1941,7 +1949,10 @@ function PresenterThumb({
   // them.
   // Song lines and message points; a scripture's text is the translation's and
   // may be stacked in two versions, so it's edited in the set editor only.
-  const canEdit = slide.kind === "lyric" || slide.kind === "point";
+  // Chords only: it would go up blank, so it can't be put live and the keys
+  // step over it. Shown dimmed so the leader still sees where it falls.
+  const instrumental = isInstrumentalSlide(slide);
+  const canEdit = (slide.kind === "lyric" || slide.kind === "point") && !instrumental;
   const editingId = useFastEditSlide((s) => s.editingId);
   const editingOcc = useFastEditSlide((s) => s.editingOcc);
   const draft = useFastEditSlide((s) => s.draft);
@@ -1971,14 +1982,15 @@ function PresenterThumb({
     >
       <button
         onClick={() => live.go(phytoSet.id, slide.id, occ ?? 0)}
-        disabled={disabled || editing}
+        disabled={disabled || editing || instrumental}
+        title={instrumental ? "Chords only: skipped when presenting" : undefined}
         className={`w-full overflow-hidden rounded-lg border-2 text-left transition focus:outline-none focus-visible:outline-none ${
           isLive
             ? "border-[var(--live-color)] dark:border-foreground"
-            : disabled
+            : disabled || instrumental
               ? "border-transparent"
               : "border-transparent hover:border-white dark:hover:border-foreground"
-        } ${disabled ? "cursor-default" : ""}`}
+        } ${disabled || instrumental ? "cursor-default" : ""} ${instrumental ? "opacity-40" : ""}`}
       >
         <SlideView
           slide={slide}
@@ -1995,6 +2007,13 @@ function PresenterThumb({
           )}
           {index + 1}
         </div>
+        {instrumental && (
+          <div className="mono absolute inset-0 flex items-center justify-center">
+            <span className="rounded-full bg-black/60 px-2 py-1 text-[10px] uppercase tracking-wider text-white">
+              Instrumental
+            </span>
+          </div>
+        )}
       </button>
 
       {/* Hover-revealed Fast Edit pencil, top-right of the slide preview.

@@ -33,6 +33,7 @@ import {
   looksLikeChordSheet,
   hasChords,
   isChordOnlyLine,
+  isInstrumentalSlide,
   isChordToken,
   parseChordLine,
   renderChord,
@@ -151,6 +152,19 @@ describe("stripChords", () => {
     expect(stripChords("Amazing grace how sweet the sound")).toBe(
       "Amazing grace how sweet the sound",
     );
+  });
+});
+
+describe("isInstrumentalSlide", () => {
+  it("is a song slide of nothing but chord lines", () => {
+    expect(isInstrumentalSlide({ kind: "lyric", lines: ["(G) (Bm) (G) (Bm)"] })).toBe(true);
+    expect(isInstrumentalSlide({ kind: "lyric", lines: ["(G) (C)", " ", "(D)"] })).toBe(true);
+  });
+
+  it("is not one once any line has words, or the slide isn't a song's", () => {
+    expect(isInstrumentalSlide({ kind: "lyric", lines: ["(G) (C)", "Holy, (D)holy"] })).toBe(false);
+    expect(isInstrumentalSlide({ kind: "lyric", lines: [] })).toBe(false);
+    expect(isInstrumentalSlide({ kind: "point", lines: ["(G)"] })).toBe(false);
   });
 });
 
