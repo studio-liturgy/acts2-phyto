@@ -64,7 +64,8 @@ export interface RoomSession {
 }
 
 export type RemoteToRoom =
-  | { t: "auth"; token: string }
+  /** `presenter`: the desktop presenter, which shows the slides itself. */
+  | { t: "auth"; token: string; presenter?: boolean }
   /** Sent before anything else, and again when another gathering goes live. */
   | { t: "session"; session: RoomSession }
   | { t: "meta"; meta: RemoteMeta }
@@ -95,7 +96,9 @@ export type RoomToRemote =
     }
   /** Another driver sent this set in full: no need to send the same again. */
   | { t: "held"; id: string; v: string }
-  | { t: "screens"; n: number }
+  /** The screen links connected, and the desktop presenters. Either one gives
+   *  a phone remote slides to control. */
+  | { t: "screens"; n: number; presenters?: number }
   /** The band switch, and the band devices connected right now. */
   | { t: "band"; on: boolean; n: number }
   /** A live change, to every driver (its sender too, as the receipt). */

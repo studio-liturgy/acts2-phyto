@@ -35,17 +35,18 @@ export type RemoteStatus =
   | "idle"
   /** Connecting, or reconnecting after a drop. */
   | "connecting"
-  /** Connected; no screen has joined yet (the QR code and link). */
+  /** Connected; nothing shows the slides yet (the QR code and link). */
   | "waiting"
-  /** At least one screen is showing the slides (the controls). When the
-   *  last one closes, it goes back to "waiting". */
+  /** At least one screen link or desktop presenter is showing the slides (the
+   *  controls). When the last one closes, it goes back to "waiting". */
   | "connected"
   /** The room refused this login (not this account's or group's link). */
   | "denied";
 
 interface RemoteStore {
   status: RemoteStatus;
-  /** Screens connected right now. */
+  /** Screens connected right now (for the phone remote, desktop presenters
+   *  count too). */
   screens: number;
   /** This phone is reconnecting after a drop (the controls stay, marked as
    *  reconnecting). */
@@ -312,7 +313,11 @@ function connect() {
   sock.onopen = async () => {
     const { data } = await supabase.auth.getSession();
     if (ws !== sock) return;
-    sendMsg({ t: "auth", token: data.session?.access_token ?? "" });
+    sendMsg({
+      t: "auth",
+      token: data.session?.access_token ?? "",
+      ...(useRemote.getState().mode === "presenter" ? { presenter: true } : {}),
+    });
   };
   sock.onmessage = (e) => {
     if (ws !== sock) return;
@@ -370,10 +375,13 @@ function connect() {
       // blip (the screen reconnecting) that comes back within a few seconds.
       if (screensGoneTimer) clearTimeout(screensGoneTimer);
       screensGoneTimer = null;
-      if (m.n > 0) {
+      // A desktop presenter shows the slides itself (and its Output window),
+      // so the phone needs no screen link to control them.
+      const showing = m.n + (m.presenters ?? 0);
+      if (showing > 0) {
         // A screen joining a remote that had none: the connect rhythm.
         if (useRemote.getState().status !== "connected") hapticRhythm("connect");
-        useRemote.setState({ screens: m.n, status: "connected" });
+        useRemote.setState({ screens: showing, status: "connected" });
       } else if (useRemote.getState().status === "connected") {
         useRemote.setState({ screens: 0 });
         screensGoneTimer = setTimeout(() => {

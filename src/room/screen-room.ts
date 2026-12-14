@@ -41,6 +41,8 @@ type Role = "remote" | "screen" | "band";
 interface Attachment {
   role: Role;
   authed: boolean;
+  /** A driver that is the desktop presenter, not a phone remote. */
+  presenter?: boolean;
 }
 
 const OWNER = "owner";
@@ -129,11 +131,14 @@ export class ScreenRoom extends DurableObject {
         ws.close(4001, "Not allowed");
         return;
       }
-      ws.serializeAttachment({ role: "remote", authed: true } satisfies Attachment);
+      const presenter = !!m.presenter;
+      ws.serializeAttachment({ role: "remote", authed: true, presenter } satisfies Attachment);
       send(ws, { t: "auth", ok: true } satisfies RoomToRemote);
       const have = (await this.ctx.storage.get<Record<string, string>>(HAVE)) ?? {};
       const cur = await this.ctx.storage.get<StoredLive>(LIVE);
-      send(ws, { t: "screens", n: this.screens().length } satisfies RoomToRemote);
+      // A presenter joining is news to the phones; otherwise only this one asks.
+      if (presenter) this.sendScreenCount();
+      else send(ws, this.screenCount());
       send(ws, await this.bandState());
       send(ws, {
         t: "have",
@@ -201,7 +206,7 @@ export class ScreenRoom extends DurableObject {
       ws.close(code >= 1000 && code < 5000 && code !== 1005 && code !== 1006 ? code : 1000);
     } catch {}
     const att = ws.deserializeAttachment() as Attachment | null;
-    if (att?.role === "screen") this.sendScreenCount(ws);
+    if (att?.role === "screen" || att?.presenter) this.sendScreenCount(ws);
     // Nothing to report for the band going off: setBand already did.
     if (att?.role === "band" && (await this.ctx.storage.get<BandOn>(BAND))) await this.sendBand(ws);
   }
@@ -270,8 +275,15 @@ export class ScreenRoom extends DurableObject {
     return this.ctx.getWebSockets("screen").filter((s) => s !== except);
   }
 
+  private screenCount(except?: WebSocket): RoomToRemote {
+    const presenters = this.drivers(except).filter(
+      (s) => (s.deserializeAttachment() as Attachment | null)?.presenter,
+    );
+    return { t: "screens", n: this.screens(except).length, presenters: presenters.length };
+  }
+
   private sendScreenCount(except?: WebSocket) {
-    this.toRemotes({ t: "screens", n: this.screens(except).length });
+    this.toRemotes(this.screenCount(except));
   }
 
   /** To every watcher: the screens and the band's chord charts. */

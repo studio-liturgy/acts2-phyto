@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/supabase", () => ({
   supabase: {
@@ -6,6 +6,7 @@ vi.mock("@/lib/supabase", () => ({
   },
 }));
 
+import { db } from "../db";
 import { useRemote } from "../remote-client";
 import { useLibrary, useLive } from "../store";
 import { plainLive, type RemoteToRoom, type RoomToRemote } from "../remote-protocol";
@@ -63,6 +64,14 @@ const gathering = {
   updatedAt: 0,
 } as unknown as Gathering;
 
+// The store mirrors its database, and the first read lands whenever it's
+// ready: see one through first, so a late one can't replace the gathering
+// these tests set up.
+beforeAll(async () => {
+  await db.sets.put(song("marker"));
+  await vi.waitFor(() => expect(useLibrary.getState().sets.marker).toBeDefined(), 8000);
+});
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
@@ -108,7 +117,7 @@ describe("the desktop presenter in the room", () => {
     desktop();
     const s = await letIn();
     expect(s.url).toContain("role=remote");
-    expect(s.sent[0]).toEqual({ t: "auth", token: "tok" });
+    expect(s.sent[0]).toEqual({ t: "auth", token: "tok", presenter: true });
     expect(s.of("session")).toEqual([
       { t: "session", session: { gatheringId: "g1", startedAt: NOW - 60_000 } },
     ]);
@@ -219,6 +228,42 @@ describe("several devices changing the slide", () => {
     expect(again).not.toBe(s);
     expect(again.of("live").at(-1)?.live.slideId).toBe("s1-b");
     expect(useLive.getState().slideId).toBe("s1-b");
+  });
+});
+
+describe("what lets the phone remote control the slides", () => {
+  it("a desktop presenter does, with no screen link", async () => {
+    phone();
+    const s = await letIn();
+    expect(s.sent[0]).toEqual({ t: "auth", token: "tok" });
+    expect(useRemote.getState().status).toBe("waiting");
+    s.receive({ t: "screens", n: 0, presenters: 1 });
+    expect(useRemote.getState().status).toBe("connected");
+  });
+
+  it("it stays while either is there, and through a short drop", async () => {
+    phone();
+    const s = await letIn();
+    s.receive({ t: "screens", n: 1, presenters: 1 });
+    s.receive({ t: "screens", n: 1, presenters: 0 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(useRemote.getState().status).toBe("connected");
+    s.receive({ t: "screens", n: 0, presenters: 0 });
+    await vi.advanceTimersByTimeAsync(2000);
+    s.receive({ t: "screens", n: 0, presenters: 1 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(useRemote.getState().status).toBe("connected");
+    s.receive({ t: "screens", n: 0, presenters: 0 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(useRemote.getState().status).toBe("waiting");
+  });
+
+  it("a presenter alone isn't a reason for another to send the sets", async () => {
+    desktop();
+    const s = await letIn();
+    s.receive({ t: "screens", n: 0, presenters: 2 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.of("part")).toEqual([]);
   });
 });
 

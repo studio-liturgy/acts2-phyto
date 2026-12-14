@@ -119,9 +119,9 @@ async function join(role: "remote" | "screen" | "band", have = ""): Promise<Fake
 }
 const say = (ws: FakeSocket, m: RemoteToRoom) =>
   room.webSocketMessage(ws as never, JSON.stringify(m));
-async function driver(): Promise<FakeSocket> {
+async function driver(presenter = false): Promise<FakeSocket> {
   const ws = await join("remote");
-  await say(ws, { t: "auth", token: "good" });
+  await say(ws, { t: "auth", token: "good", presenter });
   return ws;
 }
 /** The other side goes away. */
@@ -180,7 +180,7 @@ describe("the band's role", () => {
     const band = await join("band");
     expect(band.closedWith).toBeNull();
     expect(band.got.map((m) => m.t)).toEqual(["hello", "meta", "part", "live"]);
-    expect(d.last("screens")).toEqual({ t: "screens", n: 0 });
+    expect(d.last("screens")).toEqual({ t: "screens", n: 0, presenters: 0 });
     expect(d.last("band")).toEqual({ t: "band", on: true, n: 1 });
     await say(d, { t: "live", live: liveAt(null) });
     expect(band.last("live")?.seq).toBe(2);
@@ -284,6 +284,17 @@ describe("several drivers", () => {
     await present(phone);
     expect(desktop.of("held")).toEqual([{ t: "held", id: "s1", v: splitSet(song)[0].v }]);
     expect(phone.of("held")).toEqual([]);
+  });
+
+  it("a phone hears when a desktop presenter joins and leaves", async () => {
+    const phone = await driver();
+    await driver();
+    expect(phone.last("screens")).toEqual({ t: "screens", n: 0, presenters: 0 });
+    const desktop = await driver(true);
+    expect(phone.last("screens")).toEqual({ t: "screens", n: 0, presenters: 1 });
+    expect((await driver()).last("screens")).toEqual({ t: "screens", n: 0, presenters: 1 });
+    await leave(desktop);
+    expect(phone.last("screens")).toEqual({ t: "screens", n: 0, presenters: 0 });
   });
 
   it("one leaving doesn't empty the room; the last one does", async () => {
