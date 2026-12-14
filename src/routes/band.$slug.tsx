@@ -10,8 +10,9 @@ import { useWakeLock } from "@/hooks/use-wake-lock";
 
 // The band link: the live song as a chord chart for the musicians, following
 // the slides as the leader moves them (from the phone remote, by hand or a
-// foot pedal). No sign in, like the screen link it sits beside; it reads the
-// same room, joined as a "band" socket so it never counts as a screen. Each
+// foot pedal) or the desktop presenter. No sign in, like the screen link it
+// sits beside; it reads the same room, joined as a "band" socket so it never
+// counts as a screen, and only while the leader has the band on. Each
 // musician picks their own key, chord letters or numbers and text size, on
 // their screen only.
 
@@ -38,7 +39,7 @@ function loadSize(): number {
 
 function Band() {
   const { slug } = Route.useParams();
-  const { meta, sets, live, connected } = useRoomFeed(slug, "band");
+  const { meta, sets, live, connected, off } = useRoomFeed(slug, "band");
   useWakeLock();
 
   const [size, setSize] = useState(1);
@@ -64,13 +65,15 @@ function Band() {
 
   const BTN =
     "flex h-9 w-9 items-center justify-center rounded-full border border-foreground/40 active:bg-foreground/15 disabled:opacity-30";
-  const waiting = !meta
-    ? "Waiting for the leader to start presenting from their phone."
-    : !liveSet
-      ? "Nothing is live yet."
-      : !song
-        ? liveSet.name
-        : null;
+  const waiting = off
+    ? "The band is off. This page follows along once the leader turns it on."
+    : !meta
+      ? "Waiting for the leader to start presenting from their phone."
+      : !liveSet
+        ? "Nothing is live yet."
+        : !song
+          ? liveSet.name
+          : null;
 
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
@@ -78,7 +81,7 @@ function Band() {
         <div className="min-w-0 flex-1">
           <p className="truncate text-base font-semibold">{song?.name ?? APP_NAME}</p>
           <p className="mono text-[10px] uppercase tracking-wider text-muted-foreground">
-            {connected ? "Band" : "Reconnecting"}
+            {connected || off ? "Band" : "Reconnecting"}
             {chords && chords.key !== chords.writtenKey && ` · Written in ${chords.writtenKey}`}
           </p>
         </div>

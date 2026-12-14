@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  BAND_OFF_CODE,
   PartsBuffer,
   parseMessage,
   reconnectDelay,
@@ -18,10 +19,16 @@ export interface RoomFeed {
   live: RemoteLive | null;
   /** The socket is open (false while reconnecting). */
   connected: boolean;
+  /** The room refused this band socket, or cut it off: the band is off. It
+   *  asks again now and then, so the page picks up when it's turned on. */
+  off: boolean;
   /** Send to the room while connected (the screen's video reports); dropped
    *  while reconnecting. */
   send: (m: ScreenToRoom) => void;
 }
+
+/** Between asks while the band is off, only while the page is showing. */
+const BAND_OFF_RETRY_MS = 10_000;
 
 /**
  * Watch a share link's room: the gathering, its sets and the live slide,
@@ -38,6 +45,7 @@ export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): Roo
   const [sets, setSets] = useState<Record<string, PhytoSet>>({});
   const [live, setLive] = useState<RemoteLive | null>(null);
   const [connected, setConnected] = useState(false);
+  const [off, setOff] = useState(false);
   const sockRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
@@ -57,6 +65,13 @@ export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): Roo
       setSets({});
       setLive(null);
     };
+    let bandOff = false;
+    // Nothing of the gathering stays up once the band is off.
+    const turnOff = () => {
+      bandOff = true;
+      clearAll();
+      setOff(true);
+    };
     const open = () => {
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const s = new WebSocket(`${proto}//${window.location.host}${roomPath(slug, role, held)}`);
@@ -70,7 +85,12 @@ export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): Roo
       s.onmessage = (e) => {
         const m = parseMessage<RoomToScreen>(e.data);
         if (!m) return;
-        if (m.t === "hello") {
+        if (m.t === "off") {
+          turnOff();
+          s.close();
+        } else if (m.t === "hello") {
+          bandOff = false;
+          setOff(false);
           parts.clear();
           if (m.empty) clearAll();
         } else if (m.t === "reset") {
@@ -89,13 +109,19 @@ export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): Roo
           setLive(m.live);
         }
       };
-      s.onclose = () => {
+      s.onclose = (e) => {
         if (ping) clearInterval(ping);
         ping = null;
         if (sockRef.current === s) sockRef.current = null;
         setConnected(false);
         if (stopped) return;
-        timer = setTimeout(open, reconnectDelay(attempts++));
+        if (e?.code === BAND_OFF_CODE) turnOff();
+        const again = () => {
+          // Hidden while off: coming back asks at once (onVisible).
+          if (bandOff && document.visibilityState === "hidden") return;
+          open();
+        };
+        timer = setTimeout(again, bandOff ? BAND_OFF_RETRY_MS : reconnectDelay(attempts++));
       };
     };
     open();
@@ -121,5 +147,5 @@ export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): Roo
     if (s?.readyState === WebSocket.OPEN) s.send(JSON.stringify(m));
   }, []);
 
-  return { meta, sets, live, connected, send };
+  return { meta, sets, live, connected, off, send };
 }

@@ -1,8 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  BAND_OFF_CODE,
+  bandIsOver,
   parseHave,
   parseMessage,
   partsToReplay,
+  type BandOn,
   type RemoteMeta,
   type RemoteLive,
   type RemoteToRoom,
@@ -22,13 +25,18 @@ import { canDrive, type RoomOwner } from "../lib/screen-auth";
  * only resends sets that changed. Every live change gets a sequence number,
  * so screens never step back to an older state.
  *
+ * Several drivers may be connected (a phone remote, the desktop presenter):
+ * the last change wins and goes to the others too. The band switch is one for
+ * the room, off until a driver turns it on.
+ *
  * WebSocket Hibernation: an idle room costs nothing between messages; pings
  * are answered without waking it.
  */
 
 /** A band socket (/band/<slug>, the musicians' chord charts) gets everything
  *  a screen gets, but isn't a screen: it doesn't count toward the remote's
- *  "a screen has connected", and it sends nothing back. */
+ *  "a screen has connected", and it sends nothing back. While the band is
+ *  off it's told so and closed at once, with nothing of the gathering. */
 type Role = "remote" | "screen" | "band";
 interface Attachment {
   role: Role;
@@ -39,7 +47,17 @@ const OWNER = "owner";
 const META = "m";
 const LIVE = "l";
 const HAVE = "h";
+/** A BandOn while the band is on; absent while it's off. */
+const BAND = "b";
 const PART = "s:";
+interface StoredLive {
+  seq: number;
+  live: RemoteLive;
+  /** When it changed (ms). */
+  at?: number;
+}
+/** A socket's readyState while it's open. */
+const OPEN = 1;
 const partKey = (id: string, i: number) => `${PART}${id}:${String(i).padStart(4, "0")}`;
 
 export class ScreenRoom extends DurableObject {
@@ -61,10 +79,19 @@ export class ScreenRoom extends DurableObject {
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
+    if (role === "band" && !(await this.ctx.storage.get<BandOn>(BAND))) {
+      // Opened, then closed: a refused upgrade gives the page no reason it can
+      // read. A plain accept, not the room's hibernating one, which can leave
+      // a socket closed this early hanging open on the other side.
+      (server as WebSocket & { accept: () => void }).accept();
+      closeBand(server);
+      return new Response(null, { status: 101, webSocket: client });
+    }
     this.ctx.acceptWebSocket(server, [role]);
     server.serializeAttachment({ role, authed: false } satisfies Attachment);
     if (role !== "remote") await this.replay(server, parseHave(url.searchParams.get("have")));
     if (role === "screen") this.sendScreenCount();
+    if (role === "band") await this.sendBand();
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -105,11 +132,25 @@ export class ScreenRoom extends DurableObject {
       ws.serializeAttachment({ role: "remote", authed: true } satisfies Attachment);
       send(ws, { t: "auth", ok: true } satisfies RoomToRemote);
       const have = (await this.ctx.storage.get<Record<string, string>>(HAVE)) ?? {};
-      send(ws, { t: "have", sets: have } satisfies RoomToRemote);
+      const cur = await this.ctx.storage.get<StoredLive>(LIVE);
       send(ws, { t: "screens", n: this.screens().length } satisfies RoomToRemote);
+      send(ws, await this.bandState());
+      send(ws, {
+        t: "have",
+        sets: have,
+        ...(cur ? { live: { live: cur.live, at: cur.at ?? 0 } } : {}),
+      } satisfies RoomToRemote);
       return;
     }
     switch (m.t) {
+      case "session": {
+        const band = await this.ctx.storage.get<BandOn>(BAND);
+        if (band && bandIsOver(band, m.session)) await this.setBand(null);
+        return;
+      }
+      case "band":
+        await this.setBand(m.on ? { at: Date.now(), session: m.session } : null);
+        return;
       case "meta":
         await this.ctx.storage.put(META, m.meta);
         this.toScreens({ t: "meta", meta: m.meta });
@@ -117,18 +158,29 @@ export class ScreenRoom extends DurableObject {
       case "part":
         await this.storePart(m);
         this.toScreens(m);
+        if (m.i === m.n - 1) this.toRemotes({ t: "held", id: m.id, v: m.v }, ws);
         return;
       case "live": {
-        const prev = await this.ctx.storage.get<{ seq: number; live: RemoteLive }>(LIVE);
+        const prev = await this.ctx.storage.get<StoredLive>(LIVE);
         const seq = (prev?.seq ?? 0) + 1;
-        await this.ctx.storage.put(LIVE, { seq, live: m.live });
+        await this.ctx.storage.put(LIVE, {
+          seq,
+          live: m.live,
+          at: Date.now(),
+        } satisfies StoredLive);
         this.toScreens({ t: "live", seq, live: m.live });
+        this.toRemotes({ t: "live", seq, live: m.live, by: m.by });
         return;
       }
       case "reset": {
+        // One of several drivers leaving: the others carry on.
+        if (this.drivers(ws).length > 0) return;
+        const band = await this.ctx.storage.get<BandOn>(BAND);
         const owner = await this.ctx.storage.get<RoomOwner>(OWNER);
         await this.ctx.storage.deleteAll();
         if (owner) await this.ctx.storage.put(OWNER, owner);
+        // The band switch is its own: disconnecting a screen leaves it be.
+        if (band) await this.ctx.storage.put(BAND, band);
         this.toScreens({ t: "reset" });
         return;
       }
@@ -136,20 +188,46 @@ export class ScreenRoom extends DurableObject {
   }
 
   async webSocketClose(ws: WebSocket, code: number): Promise<void> {
-    this.closed(ws, code);
+    await this.closed(ws, code);
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
-    this.closed(ws, 1011);
+    await this.closed(ws, 1011);
   }
 
-  private closed(ws: WebSocket, code: number) {
+  private async closed(ws: WebSocket, code: number) {
     try {
       // 1005/1006 can't be sent back; close normally instead.
       ws.close(code >= 1000 && code < 5000 && code !== 1005 && code !== 1006 ? code : 1000);
     } catch {}
     const att = ws.deserializeAttachment() as Attachment | null;
     if (att?.role === "screen") this.sendScreenCount(ws);
+    // Nothing to report for the band going off: setBand already did.
+    if (att?.role === "band" && (await this.ctx.storage.get<BandOn>(BAND))) await this.sendBand(ws);
+  }
+
+  /** Turn the band on (its session) or off (null). Off disconnects everyone
+   *  following, not only those still to come. */
+  private async setBand(on: BandOn | null) {
+    if (on) await this.ctx.storage.put(BAND, on);
+    else {
+      await this.ctx.storage.delete(BAND);
+      for (const s of this.ctx.getWebSockets("band")) closeBand(s);
+    }
+    await this.sendBand();
+  }
+
+  private async bandState(except?: WebSocket): Promise<RoomToRemote> {
+    const on = !!(await this.ctx.storage.get<BandOn>(BAND));
+    // A socket already closing lingers in the list until the other side answers.
+    const open = this.ctx
+      .getWebSockets("band")
+      .filter((s) => s !== except && s.readyState === OPEN);
+    return { t: "band", on, n: on ? open.length : 0 };
+  }
+
+  private async sendBand(except?: WebSocket) {
+    this.toRemotes(await this.bandState(except));
   }
 
   /** A part of a set. The first part of a new version drops the old one's
@@ -203,16 +281,35 @@ export class ScreenRoom extends DurableObject {
     for (const s of this.ctx.getWebSockets("band")) trySend(s, text);
   }
 
-  private toRemotes(m: RoomToRemote) {
+  /** The drivers connected and let in. */
+  private drivers(except?: WebSocket) {
+    return this.ctx
+      .getWebSockets("remote")
+      .filter(
+        (s) =>
+          s !== except &&
+          s.readyState === OPEN &&
+          (s.deserializeAttachment() as Attachment | null)?.authed,
+      );
+  }
+
+  private toRemotes(m: RoomToRemote, except?: WebSocket) {
     const text = JSON.stringify(m);
-    for (const s of this.ctx.getWebSockets("remote")) {
-      if ((s.deserializeAttachment() as Attachment | null)?.authed) trySend(s, text);
-    }
+    for (const s of this.drivers(except)) trySend(s, text);
   }
 }
 
 function send(ws: WebSocket, m: RoomToRemote | RoomToScreen) {
   trySend(ws, JSON.stringify(m));
+}
+
+/** Tell a band socket the band is off, and close it. The message matters: the
+ *  close can take seconds to show on the other side. */
+function closeBand(ws: WebSocket) {
+  send(ws, { t: "off" } satisfies RoomToScreen);
+  try {
+    ws.close(BAND_OFF_CODE, "The band is off");
+  } catch {}
 }
 
 function trySend(ws: WebSocket, text: string) {

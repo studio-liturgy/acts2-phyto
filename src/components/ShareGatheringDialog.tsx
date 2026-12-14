@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { inAppPath, TESTERS_ONLY, visitUrl } from "@/lib/testers";
 import { useNavigate } from "@tanstack/react-router";
 import { useNativeApp } from "@/hooks/use-native-app";
@@ -35,6 +35,7 @@ export function ShareGatheringDialog({
   showPreview = true,
   phone = false,
   onPresent,
+  band,
 }: {
   /** The phone layout: a full-screen sheet, one column, the QR code above its
    *  colours, the phone's own share menu under the link, and End Session. */
@@ -63,6 +64,8 @@ export function ShareGatheringDialog({
   onSlugSave?: (slug: string) => Promise<SlugSaveResult>;
   /** Phone, while live: a Present button above Share link and Visit link. */
   onPresent?: () => void;
+  /** The presenter, while live: the band switch and link, above the QR code. */
+  band?: ReactNode;
 }) {
   const [step, setStep] = useState(startStep);
   // The app never says "EXP", even on the test build.
@@ -591,6 +594,7 @@ export function ShareGatheringDialog({
             // As wide as the QR code and its colours, so the link bar ends
             // under the last swatch instead of running past it.
             <div className={`w-fit ${reveal}`}>
+              {band && <div className="mt-8">{band}</div>}
               <div className="mt-8">{qrBlock}</div>
               <div className="mt-14">{linkBlock}</div>
             </div>

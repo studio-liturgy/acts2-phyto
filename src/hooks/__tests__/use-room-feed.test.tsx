@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useRoomFeed, type RoomFeed } from "../use-room-feed";
 import {
+  BAND_OFF_CODE,
   splitSet,
   type RemoteLive,
   type RemoteMeta,
@@ -22,7 +23,7 @@ class FakeSocket {
   sent: string[] = [];
   onopen: (() => void) | null = null;
   onmessage: ((e: { data: string }) => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((e?: { code: number }) => void) | null = null;
   constructor(public url: string) {
     FakeSocket.all.push(this);
   }
@@ -43,10 +44,10 @@ class FakeSocket {
   receive(m: RoomToScreen) {
     act(() => this.onmessage?.({ data: JSON.stringify(m) }));
   }
-  drop() {
+  drop(code = 1006) {
     act(() => {
       this.readyState = 3;
-      this.onclose?.();
+      this.onclose?.({ code });
     });
   }
 }
@@ -187,5 +188,38 @@ describe("useRoomFeed", () => {
     s.drop();
     act(() => feed.send({ t: "ended", nonce: 3 }));
     expect(s.sent).not.toContain(JSON.stringify({ t: "ended", nonce: 3 }));
+  });
+
+  it("says the band is off, keeps nothing up, and picks up once it's on", () => {
+    const s = start("band");
+    s.receive({ t: "hello", empty: false });
+    s.receive({ t: "meta", meta });
+    for (const p of splitSet(song)) s.receive(p);
+    s.receive({ t: "live", seq: 2, live: liveAt("a") });
+    expect(feed.off).toBe(false);
+    // Told before the close, which can take a while to show.
+    s.receive({ t: "off" });
+    expect(feed).toMatchObject({ off: true, meta: null, sets: {}, live: null });
+    act(() => vi.advanceTimersByTime(10_000));
+    const again = latest();
+    expect(again).not.toBe(s);
+    expect(again.url).not.toContain("have=");
+    again.open();
+    expect(feed.off).toBe(true);
+    again.receive({ t: "hello", empty: false });
+    expect(feed.off).toBe(false);
+  });
+
+  it("a close with the band's own code reads the same as being told", () => {
+    const s = start("band");
+    s.drop(BAND_OFF_CODE);
+    expect(feed.off).toBe(true);
+    // An ordinary drop doesn't.
+    act(() => vi.advanceTimersByTime(10_000));
+    const again = latest();
+    again.open();
+    again.receive({ t: "hello", empty: true });
+    again.drop();
+    expect(feed.off).toBe(false);
   });
 });

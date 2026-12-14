@@ -3,12 +3,19 @@
 // keeps the screen connected. Sends the live gathering once per connect (only
 // sets the room doesn't already hold), then each live change as it happens,
 // and keeps the room up to date as sets, templates and Background change.
+//
+// The desktop presenter uses the same connection (joinAsPresenter) so the band
+// follows a computer too. Whichever device changes the slide last wins: the
+// room passes each change on, and it's applied here as if made on this device.
 
 import { create } from "zustand";
 import { supabase } from "./supabase";
-import { useGatheringSections, useLibrary, useLive } from "./store";
+import { isAdoptedLive, liveChangedAt, useGatheringSections, useLibrary, useLive } from "./store";
 import {
+  followsRoomLive,
+  liveFrom,
   parseMessage,
+  plainLive,
   reconnectDelay,
   roomPath,
   splitSet,
@@ -16,12 +23,12 @@ import {
   type RemoteLive,
   type RemoteMeta,
   type RemoteToRoom,
+  type RoomSession,
   type RoomToRemote,
 } from "./remote-protocol";
 import { isLiveNow } from "./live-session";
 import { hapticRhythm } from "./haptics";
 import { useVideoTime } from "./video-time";
-import type { LiveState } from "./types";
 
 export type RemoteStatus =
   /** Not started (the Remote button). */
@@ -45,6 +52,17 @@ interface RemoteStore {
   reconnecting: boolean;
   slug: string | null;
   gatheringId: string | null;
+  /** How this device joined the room: the phone remote, or the desktop
+   *  presenter, which leaves `status` at "idle" (that's the phone's screens). */
+  mode: "remote" | "presenter" | null;
+  /** In the room right now (false while connecting or reconnecting). */
+  online: boolean;
+  /** The room's band switch, and the band devices connected. */
+  band: { on: boolean; n: number };
+  /** Turn the band on or off, for everyone. Nothing while offline. */
+  setBand: (on: boolean) => void;
+  /** The desktop presenter joins while its gathering is live. */
+  joinAsPresenter: (gatheringId: string, slug: string) => void;
   start: (gatheringId: string, slug: string) => void;
   /** Disconnect: the screens go back to "Looking for remote...". */
   stop: () => void;
@@ -67,8 +85,42 @@ let lastPong = 0;
 let screensGoneTimer: ReturnType<typeof setTimeout> | null = null;
 /** What the room holds: set id -> content hash. */
 let roomHas: Record<string, string> = {};
+/** What other drivers sent since: the same set needn't go again. */
+let roomHeld: Record<string, string> = {};
 let lastMeta = "";
+/** The live state as the room has it, as far as this device knows. */
 let lastLive = "";
+let lastSession = "";
+/** Live changes sent whose receipt isn't back yet. One from another driver
+ *  that arrives meanwhile was made before them, so they win. */
+let unconfirmed = 0;
+let sentAt = 0;
+/** A receipt this late was lost: listen to the others again. */
+const RECEIPT_MS = 3000;
+/** Connected to this room before, since starting. */
+let joinedBefore = false;
+/** The live slide changed on this device while disconnected. */
+let changedOffline = false;
+/** A live slide from another driver that this device doesn't hold yet. */
+let waitingLive: RemoteLive | null = null;
+let settleTimer: ReturnType<typeof setTimeout> | null = null;
+const SETTLE_MS = 400;
+
+const NO_BAND = { on: false, n: 0 };
+
+/** This window, as the room's live changes name it: browser, then window. */
+let windowName = "";
+function me(): string {
+  if (windowName) return windowName;
+  const random = () => Math.random().toString(36).slice(2, 10);
+  let browser = "";
+  try {
+    browser = localStorage.getItem("phyto.room.browser") ?? "";
+    if (!browser) localStorage.setItem("phyto.room.browser", (browser = random()));
+  } catch {}
+  windowName = `${browser || random()}.${random()}`;
+  return windowName;
+}
 /** Set objects already hashed (the store hands over the same object until a
  *  set changes, so most syncs skip the stringify). */
 const hashed = new WeakMap<object, string>();
@@ -77,18 +129,46 @@ function sendMsg(m: RemoteToRoom) {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
 }
 
-function liveOf(s: LiveState): RemoteLive {
-  return {
-    setId: s.setId,
-    slideId: s.slideId,
-    slideOcc: s.slideOcc ?? 0,
-    blackout: s.blackout,
-    clear: s.clear,
-    blackoutFadeMs: s.blackoutFadeMs,
-    videoCmd: s.videoCmd,
-    videoEnded: s.videoEnded,
-    refresh: s.refresh,
-  };
+/** The gathering's set ids, as this device has them. */
+function setIdsNow(): string[] {
+  const gid = useRemote.getState().gatheringId;
+  return (gid && useLibrary.getState().gatherings[gid]?.setIds) || [];
+}
+
+/** This device's live state, for the room. The desktop can also present a set
+ *  outside the gathering, which the room doesn't hold: nothing is live there. */
+function myLive(): RemoteLive {
+  const live = plainLive(useLive.getState());
+  if (
+    useRemote.getState().mode === "presenter" &&
+    live.setId !== null &&
+    !setIdsNow().includes(live.setId)
+  ) {
+    return { ...live, setId: null, slideId: null, slideOcc: 0 };
+  }
+  return live;
+}
+
+function sessionNow(): RoomSession | null {
+  const gid = useRemote.getState().gatheringId;
+  const g = gid ? useLibrary.getState().gatherings[gid] : null;
+  return g ? { gatheringId: g.id, startedAt: g.live_started_at ?? 0 } : null;
+}
+
+/** Put another driver's live change on this device. One for a slide that
+ *  hasn't synced here yet waits for it, rather than showing nothing. */
+function followLive(live: RemoteLive) {
+  const next = plainLive(live);
+  lastLive = JSON.stringify(next);
+  waitingLive = null;
+  if (next.setId !== null) {
+    const set = useLibrary.getState().sets[next.setId];
+    if (!set?.slides.some((s) => s.id === next.slideId)) {
+      waitingLive = next;
+      return;
+    }
+  }
+  if (JSON.stringify(myLive()) !== lastLive) useLive.getState().setLive(next);
 }
 
 /** Send whatever about the gathering changed since the room last heard. */
@@ -105,6 +185,9 @@ function syncDeck() {
   if (ended) {
     endedSince ??= Date.now();
     if (Date.now() - endedSince >= ENDED_GRACE_MS) {
+      // The band goes off with the session.
+      const session = sessionNow();
+      if (session) sendMsg({ t: "band", on: false, session });
       useRemote.getState().stop();
       return;
     }
@@ -117,7 +200,17 @@ function syncDeck() {
     return;
   }
   endedSince = null;
-  if (!g || ws?.readyState !== WebSocket.OPEN) return;
+  if (!g || !useRemote.getState().online) return;
+  const session = sessionNow();
+  if (session && JSON.stringify(session) !== lastSession) {
+    lastSession = JSON.stringify(session);
+    sendMsg({ t: "session", session });
+  }
+  if (waitingLive) followLive(waitingLive);
+  // The desktop joins for every live gathering, watched or not, so it only
+  // sends the sets (megabytes, with pictures) once something follows them.
+  const { mode, band, screens } = useRemote.getState();
+  if (mode === "presenter" && !band.on && screens === 0) return;
   const meta: RemoteMeta = {
     gatheringId: g.id,
     setIds: g.setIds,
@@ -143,6 +236,10 @@ function syncDeck() {
       hashed.set(d, v);
     }
     if (roomHas[id] === v) continue;
+    if (roomHeld[id] === v) {
+      roomHas[id] = v;
+      continue;
+    }
     for (const p of splitSet(d)) sendMsg(p);
     roomHas[id] = v;
   }
@@ -157,18 +254,49 @@ function scheduleSync() {
 }
 
 function syncLive(force = false) {
-  const live = liveOf(useLive.getState());
+  const live = myLive();
   const json = JSON.stringify(live);
   if (!force && json === lastLive) return;
+  if (!useRemote.getState().online) {
+    changedOffline = true;
+    return;
+  }
   lastLive = json;
-  sendMsg({ t: "live", live });
+  waitingLive = null;
+  unconfirmed++;
+  sentAt = Date.now();
+  sendMsg({ t: "live", live, by: me() });
+}
+
+/** A change from another window of this browser: that window sends it if it's
+ *  in the room as well, so this one only sends what's still missing. */
+function settleLive() {
+  if (settleTimer) clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => {
+    settleTimer = null;
+    if (!waitingLive) syncLive();
+  }, SETTLE_MS);
+}
+
+/** A live change from the room. */
+function onRoomLive(live: RemoteLive, by: string | undefined) {
+  const from = liveFrom(by, me());
+  if (from === "me") {
+    unconfirmed = Math.max(0, unconfirmed - 1);
+  } else if (unconfirmed > 0 && Date.now() - sentAt < RECEIPT_MS) {
+    return;
+  } else if (from === "browser") {
+    lastLive = JSON.stringify(plainLive(live));
+    settleLive();
+  } else followLive(live);
 }
 
 function stopTimers() {
   if (retryTimer) clearTimeout(retryTimer);
   if (pingTimer) clearInterval(pingTimer);
   if (syncTimer) clearTimeout(syncTimer);
-  retryTimer = pingTimer = syncTimer = null;
+  if (settleTimer) clearTimeout(settleTimer);
+  retryTimer = pingTimer = syncTimer = settleTimer = null;
 }
 
 function connect() {
@@ -178,7 +306,9 @@ function connect() {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const sock = new WebSocket(`${proto}//${window.location.host}${roomPath(slug, "remote")}`);
   ws = sock;
-  useRemote.setState((s) => ({ status: s.status === "connected" ? s.status : "connecting" }));
+  if (useRemote.getState().mode === "remote") {
+    useRemote.setState((s) => ({ status: s.status === "connected" ? s.status : "connecting" }));
+  }
   sock.onopen = async () => {
     const { data } = await supabase.auth.getSession();
     if (ws !== sock) return;
@@ -194,7 +324,9 @@ function connect() {
     if (!m) return;
     if (m.t === "auth") {
       if (!m.ok) {
-        useRemote.setState({ status: "denied" });
+        // The presenter has no "denied" page: it just isn't in the room.
+        if (useRemote.getState().mode === "presenter") leaveRoom();
+        else useRemote.setState({ status: "denied", mode: null });
         return;
       }
       attempts = 0;
@@ -204,12 +336,35 @@ function connect() {
       );
     } else if (m.t === "have") {
       roomHas = { ...m.sets };
-      lastMeta = "";
-      syncDeck();
-      syncLive(true);
+      roomHeld = {};
+      lastMeta = lastSession = "";
+      unconfirmed = 0;
       if (reconnectingTimer) clearTimeout(reconnectingTimer);
       reconnectingTimer = null;
-      useRemote.setState({ reconnecting: false });
+      useRemote.setState({ reconnecting: false, online: true });
+      syncDeck();
+      const follow = followsRoomLive({
+        room: m.live,
+        setIds: setIdsNow(),
+        reconnect: joinedBefore,
+        changedHere: changedOffline,
+        localSetId: useLive.getState().setId,
+        localAt: liveChangedAt(),
+      });
+      joinedBefore = true;
+      changedOffline = false;
+      if (follow && m.live) followLive(m.live.live);
+      else syncLive(true);
+    } else if (m.t === "held") {
+      roomHeld[m.id] = m.v;
+    } else if (m.t === "live") {
+      onRoomLive(m.live, m.by);
+    } else if (m.t === "band") {
+      useRemote.setState({ band: { on: m.on, n: m.n } });
+      if (m.on) scheduleSync();
+    } else if (m.t === "screens" && useRemote.getState().mode === "presenter") {
+      useRemote.setState({ screens: m.n });
+      if (m.n > 0) scheduleSync();
     } else if (m.t === "screens") {
       // The last screen closed: back to the link page, unless it's only a
       // blip (the screen reconnecting) that comes back within a few seconds.
@@ -232,6 +387,8 @@ function connect() {
         useRemote.setState({ screens: 0, status: "waiting" });
       }
     } else if (m.t === "vtime") {
+      // On desktop, Stage Output reports the time itself.
+      if (useRemote.getState().mode === "presenter") return;
       useVideoTime.setState({ slideId: m.slideId, current: m.current, duration: m.duration });
     } else if (m.t === "ended") {
       const live = useLive.getState();
@@ -242,8 +399,9 @@ function connect() {
     if (ws !== sock) return;
     ws = null;
     stopTimers();
+    useRemote.setState({ online: false });
     const s = useRemote.getState();
-    if (s.status === "idle" || s.status === "denied") return;
+    if (!s.mode) return;
     // A quick reconnect (the usual case) never shows "Reconnecting".
     if (!reconnectingTimer) {
       reconnectingTimer = setTimeout(() => useRemote.setState({ reconnecting: true }), 2500);
@@ -257,8 +415,7 @@ function connect() {
 
 function onVisible() {
   if (document.visibilityState !== "visible") return;
-  const s = useRemote.getState();
-  if (s.status === "idle" || s.status === "denied") return;
+  if (!useRemote.getState().mode) return;
   // Back from a lock or another app: iOS dropped the socket, so reconnect at
   // once. One that still reads as open must answer a ping within 3 s, or it's
   // replaced (it went quiet in the background without closing).
@@ -281,19 +438,99 @@ function onVisible() {
   }, 3000);
 }
 
+/** Close the connection and forget the room. `goodbye` goes out first. */
+function leaveRoom(goodbye: RemoteToRoom[] = []) {
+  const sock = ws;
+  ws = null;
+  stopTimers();
+  if (reconnectingTimer) clearTimeout(reconnectingTimer);
+  if (screensGoneTimer) clearTimeout(screensGoneTimer);
+  reconnectingTimer = screensGoneTimer = null;
+  if (endedCheck) clearTimeout(endedCheck);
+  endedCheck = null;
+  endedSince = null;
+  waitingLive = null;
+  unsubs.forEach((u) => u());
+  unsubs = [];
+  if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
+  if (sock) {
+    try {
+      if (sock.readyState === WebSocket.OPEN) {
+        for (const m of goodbye) sock.send(JSON.stringify(m));
+      }
+      sock.close(1000, "Disconnected");
+    } catch {}
+  }
+  useRemote.setState({
+    status: "idle",
+    screens: 0,
+    reconnecting: false,
+    mode: null,
+    online: false,
+    band: NO_BAND,
+  });
+}
+
+/** Join a room, fresh. */
+function enterRoom(mode: "remote" | "presenter", gatheringId: string, slug: string) {
+  roomHas = {};
+  roomHeld = {};
+  lastMeta = lastLive = lastSession = "";
+  attempts = unconfirmed = 0;
+  joinedBefore = changedOffline = false;
+  useRemote.setState({
+    status: mode === "remote" ? "connecting" : "idle",
+    screens: 0,
+    reconnecting: false,
+    slug,
+    gatheringId,
+    mode,
+    online: false,
+    band: NO_BAND,
+  });
+  unsubs = [
+    useLibrary.subscribe(scheduleSync),
+    useGatheringSections.subscribe(scheduleSync),
+    useLive.subscribe(() => (isAdoptedLive() ? settleLive() : syncLive())),
+  ];
+  document.addEventListener("visibilitychange", onVisible);
+  connect();
+}
+
 export const useRemote = create<RemoteStore>((set, get) => ({
   status: "idle",
   screens: 0,
   reconnecting: false,
   slug: null,
   gatheringId: null,
-  start: (gatheringId, slug) => {
-    if (get().status !== "idle" && get().status !== "denied" && get().slug === slug) {
+  mode: null,
+  online: false,
+  band: NO_BAND,
+  setBand: (on) => {
+    const session = sessionNow();
+    if (get().online && session) sendMsg({ t: "band", on, session });
+  },
+  joinAsPresenter: (gatheringId, slug) => {
+    const s = get();
+    if (s.mode === "remote") return;
+    if (s.mode === "presenter" && s.slug === slug) {
+      if (s.gatheringId === gatheringId) return;
       set({ gatheringId });
       scheduleSync();
       return;
     }
-    get().stop();
+    // Another workspace's room: the one left behind keeps what it shows.
+    leaveRoom();
+    enterRoom("presenter", gatheringId, slug);
+  },
+  start: (gatheringId, slug) => {
+    if (get().mode === "remote" && get().slug === slug) {
+      set({ gatheringId });
+      scheduleSync();
+      return;
+    }
+    if (get().mode === "presenter") leaveRoom();
+    else get().stop();
     // A slide left live on this phone from another gathering (or long ago)
     // must not appear on the screen: start from nothing.
     const live = useLive.getState();
@@ -301,46 +538,11 @@ export const useRemote = create<RemoteStore>((set, get) => ({
     if (live.setId && !g?.setIds.includes(live.setId)) {
       live.setLive({ setId: null, slideId: null, slideOcc: 0, blackout: false, clear: false });
     }
-    roomHas = {};
-    lastMeta = lastLive = "";
-    attempts = 0;
-    set({
-      status: "connecting",
-      screens: 0,
-      reconnecting: false,
-      slug,
-      gatheringId,
-    });
-    unsubs = [
-      useLibrary.subscribe(scheduleSync),
-      useGatheringSections.subscribe(scheduleSync),
-      useLive.subscribe(() => syncLive()),
-    ];
-    document.addEventListener("visibilitychange", onVisible);
-    connect();
+    enterRoom("remote", gatheringId, slug);
   },
   stop: () => {
     const wasConnected = get().status === "connected";
-    const sock = ws;
-    ws = null;
-    stopTimers();
-    if (reconnectingTimer) clearTimeout(reconnectingTimer);
-    if (screensGoneTimer) clearTimeout(screensGoneTimer);
-    reconnectingTimer = screensGoneTimer = null;
-    if (endedCheck) clearTimeout(endedCheck);
-    endedCheck = null;
-    endedSince = null;
-    unsubs.forEach((u) => u());
-    unsubs = [];
-    if (typeof document !== "undefined")
-      document.removeEventListener("visibilitychange", onVisible);
-    if (sock) {
-      try {
-        if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ t: "reset" }));
-        sock.close(1000, "Disconnected");
-      } catch {}
-    }
-    set({ status: "idle", screens: 0, reconnecting: false });
+    leaveRoom([{ t: "reset" }]);
     if (wasConnected) hapticRhythm("disconnect");
   },
 }));

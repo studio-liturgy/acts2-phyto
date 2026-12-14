@@ -115,6 +115,8 @@ import {
 } from "@/lib/kind-filter";
 import { SongLanguageBar } from "@/components/SongLanguageBar";
 import { usePedal } from "@/hooks/use-pedal";
+import { usePublishRoom } from "@/hooks/use-publish-room";
+import { BandControls } from "@/components/BandControls";
 import { isTypingTarget, pedalVideo } from "@/lib/pedal";
 import { editedLangLines, songLangs } from "@/lib/multiling";
 
@@ -484,8 +486,10 @@ function Presenter() {
     seed: activeShareToken ?? "",
     // Every way into the Go live / Share dialog loads the link: Share, Go
     // live (ready the moment it's live) and the red live button.
-    enabled: showShareDialog || showGoLiveDialog,
+    // Live: the band's room has the link's name (usePublishRoom).
+    enabled: showShareDialog || showGoLiveDialog || isLiveNow(activeGathering),
   });
+  usePublishRoom(activeGathering?.id ?? null, isLiveNow(activeGathering), share.slug);
   const shareUrl = share.slug ? liveLinkUrl(share.slug) : "";
 
   useEffect(() => {
@@ -1788,6 +1792,9 @@ function Presenter() {
           activeGathering == null || activeGathering.is_live === null
             ? null
             : isLiveNow(activeGathering)
+        }
+        band={
+          isLiveNow(activeGathering) && share.slug ? <BandControls slug={share.slug} /> : undefined
         }
         slug={share.slug}
         onSlugSave={

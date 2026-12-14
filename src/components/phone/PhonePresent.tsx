@@ -28,6 +28,8 @@ import {
 } from "react";
 import { PhoneBackHeader, PhoneScreen } from "@/components/phone/PhoneChrome";
 import { SlideView } from "@/components/SlideView";
+import { BandControls } from "@/components/BandControls";
+import { CopyLinkButton } from "@/components/CopyLinkButton";
 import { RemoteIcon } from "@/components/RemoteIcon";
 import { NumberStepper } from "@/components/NumberStepper";
 import { SongLanguageBar } from "@/components/SongLanguageBar";
@@ -74,7 +76,7 @@ import { useIsSignedIn } from "@/lib/authStore";
 import { useRemote } from "@/lib/remote-client";
 import { usePedal } from "@/hooks/use-pedal";
 import { pedalVideo } from "@/lib/pedal";
-import { bandLinkUrl, screenLinkUrl } from "@/lib/remote-protocol";
+import { screenLinkUrl } from "@/lib/remote-protocol";
 import { ChordChart } from "@/components/ChordChart";
 import {
   centredIndex,
@@ -533,27 +535,6 @@ function ScreenLink({ slug }: { slug: string }) {
   );
 }
 
-/** The round Copy button beside a link (the screen link's, 40px), with a
- *  check for two seconds once copied. */
-function CopyLinkButton({ url, label = "Copy URL" }: { url: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      disabled={!url}
-      onClick={() => {
-        navigator.clipboard.writeText(url);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-      }}
-      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-foreground text-background transition hover:opacity-90 disabled:opacity-40"
-      aria-label={label}
-    >
-      {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-    </button>
-  );
-}
-
 /** Disconnect: beside the gathering's name once connected. Asks first, like
  *  End Session. (Before a screen connects, the link page has Cancel.) */
 function DisconnectButton() {
@@ -709,35 +690,6 @@ function RemoteChords({
           <ChevronRight className="h-8 w-8" />
         </button>
       </div>
-    </div>
-  );
-}
-
-/** Settings: the band link, for the musicians to follow the chords on their
- *  own phones and tablets. */
-function BandLinkRow({ slug }: { slug: string }) {
-  const url = typeof window !== "undefined" ? bandLinkUrl(window.location.origin, slug) : "";
-  const canShare = typeof navigator !== "undefined" && !!navigator.share;
-  return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between gap-4">
-        <span className="mono text-[10px] uppercase tracking-wider">Band link</span>
-        <div className="flex items-center gap-2">
-          <CopyLinkButton url={url} label="Copy band link" />
-          {canShare && (
-            <button
-              type="button"
-              onClick={() => navigator.share({ url }).catch(() => {})}
-              className="mono rounded-full border border-foreground px-3 py-1.5 text-[10px] uppercase tracking-wider active:bg-foreground/15"
-            >
-              Share
-            </button>
-          )}
-        </div>
-      </div>
-      <p className="text-xs text-muted-foreground">
-        Musicians open this to follow the chords as you go, each in their own key.
-      </p>
     </div>
   );
 }
@@ -1526,7 +1478,7 @@ function RemoteSettings({ set, slug }: { set: PhytoSet | undefined; slug?: strin
           <span className="text-xs text-muted-foreground">s</span>
         </div>
       </div>
-      {slug && <BandLinkRow slug={slug} />}
+      {slug && <BandControls slug={slug} />}
       {kind === "media" && set && (
         <div className="flex items-center justify-between gap-4">
           <span className={LABEL}>Auto advance</span>

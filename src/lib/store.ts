@@ -1786,7 +1786,28 @@ function liveSnapshot(s: LiveState): LiveState {
  *  re-render the output window for no reason. */
 function adoptLive(next: LiveState) {
   if (JSON.stringify(liveSnapshot(useLive.getState())) === JSON.stringify(next)) return;
-  useLive.setState(next);
+  adopting = true;
+  try {
+    useLive.setState(next);
+  } finally {
+    adopting = false;
+  }
+}
+
+let adopting = false;
+/** Inside a `useLive` subscription: whether this change came from another
+ *  window of this browser, rather than being made in this one. */
+export function isAdoptedLive(): boolean {
+  return adopting;
+}
+
+/** When the live slide last changed in this browser (ms; 0 = unknown). */
+export function liveChangedAt(): number {
+  try {
+    return Number(localStorage.getItem(CHANGED_AT_KEY)) || 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** Re-read live state from storage. `localStorage` is the durable copy, so this
