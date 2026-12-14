@@ -116,7 +116,7 @@ import {
 import { SongLanguageBar } from "@/components/SongLanguageBar";
 import { usePedal } from "@/hooks/use-pedal";
 import { usePublishRoom } from "@/hooks/use-publish-room";
-import { BandControls } from "@/components/BandControls";
+import { BandControls, BandSwitch } from "@/components/BandControls";
 import { isTypingTarget, pedalVideo } from "@/lib/pedal";
 import { editedLangLines, songLangs } from "@/lib/multiling";
 
@@ -976,6 +976,18 @@ function Presenter() {
                 title="Slide size"
                 aria-label="Slide size"
               />
+            )}
+            {/* The band, in both modes: turned on and off while presenting.
+                Placeholder styling. Before going live it opens Go live. */}
+            {isSignedIn && activeGathering && (
+              <div className="mr-3 flex items-center gap-3">
+                <span className="mono text-[10px] uppercase tracking-wider">Band</span>
+                <BandSwitch
+                  onGoLive={
+                    isLiveNow(activeGathering) ? undefined : () => setShowGoLiveDialog(true)
+                  }
+                />
+              </div>
             )}
             {/* Share — mobile mode only. */}
             {effectiveViewMode === "mobile" && isSignedIn && activeShareToken && (
