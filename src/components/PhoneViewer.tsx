@@ -20,6 +20,7 @@ import { ChevronDown, Pencil, Plus, X } from "lucide-react";
 import {
   loadPrefs,
   centeredTabScroll,
+  livePosition,
   phoneQrColors,
   phoneQrUrl,
   phoneSetForLangs,
@@ -28,8 +29,11 @@ import {
   type FontFamily,
   type PhoneSet,
   type PhoneSlide,
+  type PrefsScope,
+  type ViewerLive,
   type ViewerPrefs,
 } from "@/lib/phone-viewer";
+import { youtubePosterUrl } from "@/lib/media-preload";
 import { moveSwipe, startSwipe, swipeStep, type SwipeTrack } from "@/lib/set-swipe";
 
 /** QR overlay fade, in and out. */
@@ -44,10 +48,16 @@ const FONT_SHORT: Record<FontFamily, { label: string; short: string }> = {
 /** Settings menu open/close animation (matches the duration-150 class). */
 const MENU_ANIM_MS = 150;
 
-// The phone gathering view, as a self-contained presentational component. Two
-// surfaces render it identically:
+/** Following: where the live slide sits once it has scrolled into place, this
+ *  share of the way down, so what was just sung stays in sight above it and
+ *  the next lines are in view below. */
+const LIVE_AT = 0.18;
+
+// The phone gathering view, as a self-contained presentational component.
+// Three surfaces render it identically:
 //   · /g/<token> — congregants, fed by Supabase rows.
 //   · the presenter's "mobile" preview — the leader, fed by local library data.
+//   · /band/<slug> — the musicians, fed by the room, following the live slide.
 // Keeping one component is what makes the preview a faithful mirror.
 
 /** One passage (a run of verses) as it reads in each shown version: its
@@ -114,7 +124,15 @@ export function PhoneViewer({
   onAddSet,
   menuExtra,
   bare = false,
+  live,
+  prefsScope = "viewer",
 }: {
+  /** Follow the live slide: its set opens as it goes live, and the slide is
+   *  highlighted and kept in view. Null = following, nothing live yet. Left
+   *  out, the viewer only goes where it's taken. */
+  live?: ViewerLive | null;
+  /** Whose saved display prefs to use. */
+  prefsScope?: PrefsScope;
   /** One set with no tab bar and no menu (the set editor's Phone tab). */
   bare?: boolean;
   /** The leader's own live gathering, signed in: a + after the last tab adds
@@ -157,8 +175,11 @@ export function PhoneViewer({
    *  toggle says. The stored toggle is left untouched for /g. */
   alwaysShowChords?: boolean;
 }) {
-  const [activeSetId, setActiveSetId] = useState<string | null>(activeId ?? sets[0]?.id ?? null);
-  const [activeTabId, setActiveTabId] = useState<string | null>(activeId ?? sets[0]?.id ?? null);
+  const following = live !== undefined;
+  const liveSetId = sets.find((s) => s.id === live?.setId)?.id ?? null;
+  const firstId = activeId ?? liveSetId ?? sets[0]?.id ?? null;
+  const [activeSetId, setActiveSetId] = useState<string | null>(firstId);
+  const [activeTabId, setActiveTabId] = useState<string | null>(firstId);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuClosing, setMenuClosing] = useState(false);
   const menuTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -166,7 +187,7 @@ export function PhoneViewer({
   const [qrShown, setQrShown] = useState(false);
   const qrTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Prefs are internal by default, or driven from outside when controlled.
-  const [internalPrefs, setInternalPrefs] = useState<ViewerPrefs>(loadPrefs);
+  const [internalPrefs, setInternalPrefs] = useState<ViewerPrefs>(() => loadPrefs(prefsScope));
   const prefs = controlledPrefs ?? internalPrefs;
   const setPrefs = (updater: ViewerPrefs | ((p: ViewerPrefs) => ViewerPrefs)) => {
     const next = typeof updater === "function" ? updater(prefs) : updater;
@@ -185,8 +206,8 @@ export function PhoneViewer({
   const swipe = useRef<SwipeTrack | null>(null);
 
   useEffect(() => {
-    savePrefs(prefs);
-  }, [prefs]);
+    savePrefs(prefs, prefsScope);
+  }, [prefs, prefsScope]);
 
   // Select a set from inside (tab tap / swipe), reporting back to the caller.
   const selectSet = (id: string) => {
@@ -213,6 +234,14 @@ export function PhoneViewer({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sets.map((s) => s.id).join("|")]);
+
+  // Following: the set that goes live opens. Someone looking at another set
+  // keeps it until the next one goes live, or they tap back to the live one.
+  useEffect(() => {
+    if (!liveSetId) return;
+    setActiveSetId(liveSetId);
+    setActiveTabId(liveSetId);
+  }, [liveSetId]);
 
   useEffect(() => {
     if (!tabBarRef.current) return;
@@ -318,6 +347,38 @@ export function PhoneViewer({
     contentRef.current?.scrollTo({ top: 0 });
   }, [shownSetId]);
 
+  // Following: glide the live slide into place as it changes. A set just
+  // opened jumps there with no glide.
+  const liveHere = !!live && live.setId === shownSetId;
+  const liveKey = liveHere ? `${live.slideId}:${live.slideOcc ?? 0}` : null;
+  const placedSet = useRef<string | null>(null);
+  // Scrolled by hand since the last slide: left where it is.
+  const handScrolled = useRef(false);
+  const placeLive = (behavior: ScrollBehavior) => {
+    const box = contentRef.current;
+    const el = box?.querySelector('[aria-current="true"]');
+    if (!box || !el) return;
+    const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    box.scrollTo({ top: Math.max(0, top - box.clientHeight * LIVE_AT), behavior });
+  };
+  useEffect(() => {
+    if (!following) return;
+    handScrolled.current = false;
+    placeLive(placedSet.current === shownSetId ? "smooth" : "instant");
+    placedSet.current = shownSetId;
+  }, [following, liveKey, shownSetId]);
+  // Anything that moves the words under it (pictures loading, the text size,
+  // chords, an edit) puts the live slide back in place.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!following || !bodyRef.current || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (!handScrolled.current) placeLive("instant");
+    });
+    ro.observe(bodyRef.current);
+    return () => ro.disconnect();
+  }, [following]);
+
   // Multilanguage songs: this phone's own choice of languages, per song, for
   // this visit. Until it picks, it reads what the leader shows.
   const [langChoice, setLangChoice] = useState<Record<string, string[]>>({});
@@ -343,18 +404,20 @@ export function PhoneViewer({
   // always show what the set actually stores.
   const persistChords = !!onChordChange;
 
-  // The active song's chord view: its own written key/display unless this
-  // viewer has transposed or switched it themselves this session.
-  const activeChordConfig = (() => {
-    if (!activeSet || !setHasChords(activeSet)) return null;
-    const writtenKey = setWrittenKey(activeSet);
-    const override = persistChords ? undefined : chordOverrides[activeSet.id];
+  // A song's chord view: its own written key/display unless this viewer has
+  // transposed or switched it themselves this session.
+  const chordConfigOf = (set: PhoneSet | null): ChordViewConfig | null => {
+    if (!set || !setHasChords(set)) return null;
+    const writtenKey = setWrittenKey(set);
+    const override = persistChords ? undefined : chordOverrides[set.id];
     return {
       writtenKey,
       key: override?.key ?? writtenKey,
-      display: override?.display ?? activeSet.chords?.display ?? "letters",
+      display: override?.display ?? set.chords?.display ?? "letters",
     };
-  })();
+  };
+  const activeChordConfig = chordConfigOf(activeSet);
+  const nextSet = following ? (sets[activeIdx + 1] ?? null) : null;
 
   // Chords follow the viewer's Show/Hide choice in every context — the g view's
   // hamburger and the presenter's settings panel both drive prefs.showChords,
@@ -483,6 +546,12 @@ export function PhoneViewer({
                 }`}
               >
                 {s.title}
+                {s.id === liveSetId && (
+                  <span
+                    aria-label="Live"
+                    className="ml-2 inline-block h-1.5 w-1.5 rounded-full bg-[var(--brand-green)] align-middle"
+                  />
+                )}
               </button>
             ))}
             {onAddSet && (
@@ -660,19 +729,49 @@ export function PhoneViewer({
             <Pencil className="h-4 w-4" />
           </button>
         )}
-        <div ref={contentRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          {activeSet && (
-            <SetContent
-              set={phoneSetForLangs(activeSet, langChoice[activeSet.id])}
-              hiddenKeys={hiddenBySet[activeSet.id] ?? []}
-              arrangement={arrangementsBySet[activeSet.id]}
-              isDark={prefs.isDark}
-              showChords={showChords}
-              chordConfig={activeChordConfig}
-              serifFont={prefs.fontFamily === "serif" ? "Georgia, serif" : undefined}
-            />
-          )}
+        <div
+          ref={contentRef}
+          onWheel={() => (handScrolled.current = true)}
+          onTouchMove={() => (handScrolled.current = true)}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        >
+          <div ref={bodyRef}>
+            {activeSet && (
+              <SetContent
+                set={phoneSetForLangs(activeSet, langChoice[activeSet.id])}
+                hiddenKeys={hiddenBySet[activeSet.id] ?? []}
+                arrangement={arrangementsBySet[activeSet.id]}
+                isDark={prefs.isDark}
+                showChords={showChords}
+                chordConfig={activeChordConfig}
+                serifFont={prefs.fontFamily === "serif" ? "Georgia, serif" : undefined}
+                live={following ? (liveHere ? live : null) : undefined}
+              />
+            )}
+            {nextSet && (
+              <NextUp
+                title={nextSet.title}
+                songKey={chordConfigOf(nextSet)?.key}
+                mutedClass={mutedClass}
+              />
+            )}
+          </div>
+          {/* Room below the last line, so even the end of a set can scroll up
+              to where the live slide sits. */}
+          {following && <div className="h-[70vh]" />}
         </div>
+        {following && liveSetId && liveSetId !== shownSetId && (
+          <button
+            type="button"
+            onClick={() => selectSet(liveSetId)}
+            style={{ fontFamily: FONT_FAMILY_CSS.mono }}
+            className={`pill absolute bottom-[calc(env(safe-area-inset-bottom,0px)+1rem)] left-1/2 z-20 h-11 -translate-x-1/2 px-5 text-xs uppercase tracking-wider shadow-lg ${
+              prefs.isDark ? "bg-white text-black" : "bg-black text-white"
+            }`}
+          >
+            Back to live
+          </button>
+        )}
       </div>
 
       {/* QR overlay: fills the screen in the phone theme; tap anywhere to close. */}
@@ -840,7 +939,11 @@ function SetContent({
   showChords,
   chordConfig,
   serifFont,
+  live,
 }: {
+  /** Following: the live slide, or null when it isn't in this set. Every
+   *  slide then keeps a block of its own, the live one highlighted. */
+  live?: ViewerLive | null;
   set: PhoneSet;
   hiddenKeys: string[];
   arrangement?: string[];
@@ -865,6 +968,16 @@ function SetContent({
     arrangedEntries(set.slides ?? [], arrangement).length
       ? arrangedEntries(set.slides ?? [], effectiveArrangement(set.slides ?? [], arrangement))
       : [];
+  // Following: where the live slide sits among the slides as played.
+  const liveAt =
+    live === undefined
+      ? undefined
+      : livePosition(
+          arranged.length > 0
+            ? arranged.flatMap((e) => e.group.items.map((it) => it.slide))
+            : slides,
+          live,
+        );
 
   if (set.type === "scripture") {
     // Group slides by section, preserving order
@@ -884,6 +997,22 @@ function SetContent({
     }
 
     const refClass = `text-xs uppercase tracking-widest ${isDark ? "opacity-40" : "opacity-50"}`;
+    if (liveAt !== undefined) {
+      return (
+        <div className="space-y-6 px-4 py-6">
+          {groups.map((group, i) => (
+            <LivePassage
+              key={i}
+              run={group.run}
+              reference={group.section ?? group.run[0]?.reference}
+              versions={set.versions}
+              live={liveAt - slides.indexOf(group.run[0])}
+              isDark={isDark}
+            />
+          ))}
+        </div>
+      );
+    }
     if (set.versions?.length) {
       // A stacked scripture: each passage in every version the workspace shows.
       return (
@@ -932,6 +1061,8 @@ function SetContent({
       lines: string[];
       roles: (Role | null)[];
       langs: (string | undefined)[];
+      /** How many lines each of its slides has. */
+      counts: number[];
     }[] = [];
     if (arranged.length > 0) {
       for (const e of arranged) {
@@ -940,6 +1071,7 @@ function SetContent({
           lines: e.group.items.flatMap(({ slide }) => slide.lines ?? []),
           roles: e.group.items.flatMap(({ slide }) => rolesOf(slide)),
           langs: e.group.items.flatMap(({ slide }) => langsOf(slide)),
+          counts: e.group.items.map(({ slide }) => slide.lines?.length ?? 0),
         });
       }
     }
@@ -952,15 +1084,21 @@ function SetContent({
         last.lines.push(...(slide.lines ?? []));
         last.roles.push(...rolesOf(slide));
         last.langs.push(...langsOf(slide));
+        last.counts.push(slide.lines?.length ?? 0);
       } else {
         groups.push({
           section: slide.section,
           lines: [...(slide.lines ?? [])],
           roles: rolesOf(slide),
           langs: langsOf(slide),
+          counts: [slide.lines?.length ?? 0],
         });
       }
     }
+    // Each block's first slide, counted through the song as played.
+    const starts = groups.map((_, i) =>
+      groups.slice(0, i).reduce((n, g) => n + g.counts.length, 0),
+    );
     // A song with no chords shouldn't get the wider chord-row spacing just
     // because the viewer has chords switched on.
     const showChordsHere = showChords && phoneSetHasChords(set);
@@ -981,6 +1119,9 @@ function SetContent({
             isDark={isDark}
             chordConfig={chordConfig}
             showChords={showChordsHere}
+            follow={
+              liveAt === undefined ? undefined : { counts: group.counts, live: liveAt - starts[i] }
+            }
           />
         ))}
       </div>
@@ -1027,6 +1168,18 @@ function SetContent({
     return (
       <div className="space-y-6 px-4 py-6">
         {blocks.map((b, i) => {
+          if (b.kind === "scripture" && liveAt !== undefined) {
+            return (
+              <LivePassage
+                key={i}
+                run={b.run}
+                reference={b.ref}
+                versions={set.versions}
+                live={liveAt - slides.indexOf(b.run[0])}
+                isDark={isDark}
+              />
+            );
+          }
           if (b.kind === "scripture") {
             const stacked = set.versions?.length ? passageByVersion(b.run, set.versions) : [];
             if (stacked.length) {
@@ -1049,50 +1202,14 @@ function SetContent({
             );
           }
           const slide = b.slide;
-          if (slide.kind === "image") {
-            return slide.imageUrl ? (
-              <img key={i} src={slide.imageUrl} alt="" className="w-full rounded-lg" />
-            ) : null;
-          }
-          const lines = (slide.lines ?? []).filter((l) => l.trim());
-          // Points share the reading text size (they inherit it, so they scale
-          // with the viewer's font slider and read consistently beside verses);
-          // bullets are a touch smaller.
-          if (slide.pointType === "quote") {
+          if (liveAt !== undefined) {
             return (
-              <div key={i} className="space-y-1">
-                <p className="font-semibold leading-relaxed">“{renderInline(lines.join(" "))}”</p>
-                {slide.attribution?.trim() && (
-                  <p className={`text-[0.8em] ${isDark ? "opacity-60" : "opacity-70"}`}>
-                    — {renderInline(slide.attribution.trim())}
-                  </p>
-                )}
-              </div>
+              <FollowSlide key={i} live={slides.indexOf(slide) === liveAt} isDark={isDark}>
+                <MessageElement slide={slide} isDark={isDark} />
+              </FollowSlide>
             );
           }
-          if (slide.pointType === "bullets") {
-            return (
-              <div key={i} className="space-y-1 text-[0.85em]">
-                {slide.title?.trim() && (
-                  <p className="font-semibold">{renderInline(slide.title)}</p>
-                )}
-                <ul
-                  className={`space-y-1 pl-5 ${slide.listStyle === "numbers" ? "list-decimal" : "list-disc"}`}
-                >
-                  {lines.map((l, j) => (
-                    <li key={j} className="leading-relaxed">
-                      {renderInline(l)}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            );
-          }
-          return (
-            <p key={i} className="font-semibold leading-relaxed">
-              {renderInline(lines.join(" "))}
-            </p>
-          );
+          return <MessageElement key={i} slide={slide} isDark={isDark} />;
         })}
       </div>
     );
@@ -1119,9 +1236,19 @@ function SetContent({
                   {g.section}
                 </p>
               )}
-              {media.map((slide, i) => (
-                <MediaSlide key={slide.id ?? i} slide={slide} />
-              ))}
+              {media.map((slide, i) =>
+                liveAt === undefined ? (
+                  <MediaSlide key={slide.id ?? i} slide={slide} />
+                ) : (
+                  <FollowSlide
+                    key={slide.id ?? i}
+                    live={slides.indexOf(slide) === liveAt}
+                    isDark={isDark}
+                  >
+                    <MediaSlide slide={slide} still />
+                  </FollowSlide>
+                ),
+              )}
             </div>
           );
         })}
@@ -1132,7 +1259,170 @@ function SetContent({
   return null;
 }
 
-function MediaSlide({ slide }: { slide: PhoneSlide }) {
+/** One point or image of a message. */
+function MessageElement({ slide, isDark }: { slide: PhoneSlide; isDark: boolean }) {
+  if (slide.kind === "image") {
+    return slide.imageUrl ? (
+      <img src={slide.imageUrl} alt="" className="w-full rounded-lg" />
+    ) : null;
+  }
+  const lines = (slide.lines ?? []).filter((l) => l.trim());
+  // Points share the reading text size (they inherit it, so they scale
+  // with the viewer's font slider and read consistently beside verses);
+  // bullets are a touch smaller.
+  if (slide.pointType === "quote") {
+    return (
+      <div className="space-y-1">
+        <p className="font-semibold leading-relaxed">“{renderInline(lines.join(" "))}”</p>
+        {slide.attribution?.trim() && (
+          <p className={`text-[0.8em] ${isDark ? "opacity-60" : "opacity-70"}`}>
+            — {renderInline(slide.attribution.trim())}
+          </p>
+        )}
+      </div>
+    );
+  }
+  if (slide.pointType === "bullets") {
+    return (
+      <div className="space-y-1 text-[0.85em]">
+        {slide.title?.trim() && <p className="font-semibold">{renderInline(slide.title)}</p>}
+        <ul
+          className={`space-y-1 pl-5 ${slide.listStyle === "numbers" ? "list-decimal" : "list-disc"}`}
+        >
+          {lines.map((l, j) => (
+            <li key={j} className="leading-relaxed">
+              {renderInline(l)}
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+  return <p className="font-semibold leading-relaxed">{renderInline(lines.join(" "))}</p>;
+}
+
+/** Following: one slide of a set, the live one highlighted (and found by the
+ *  viewer to keep it in view). */
+function FollowSlide({
+  live,
+  isDark,
+  marks = false,
+  className = "",
+  children,
+}: {
+  live: boolean;
+  isDark: boolean;
+  /** Call and Response's L / P marks hang left of the words: leave them room. */
+  marks?: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      aria-current={live ? "true" : undefined}
+      className={`-mx-2 rounded-lg border-l-4 py-1.5 pr-2 transition-opacity duration-200 ${marks ? "pl-5" : "pl-2"} ${
+        live
+          ? `border-[var(--brand-green)] ${isDark ? "bg-white/[0.08]" : "bg-black/[0.06]"}`
+          : "border-transparent opacity-70"
+      } ${className}`}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** Following: a passage verse by verse, each slide in every version the
+ *  screen shows, under a reference that stays in view while it's read. */
+function LivePassage({
+  run,
+  reference,
+  versions,
+  live,
+  isDark,
+}: {
+  run: PhoneSlide[];
+  reference?: string;
+  versions?: string[];
+  /** The live slide's place in the run (anything outside it = not here). */
+  live: number;
+  isDark: boolean;
+}) {
+  const stacked = passageByVersion(run, versions ?? []);
+  const refs = stacked.length ? stacked.map((p) => p.ref) : [reference];
+  const label = [...new Set(refs.filter(Boolean))].join(" · ");
+  return (
+    <div className="space-y-1">
+      {label && (
+        <p
+          className={`sticky top-0 z-10 py-1 text-xs uppercase tracking-widest ${
+            isDark ? "bg-black text-white/50" : "bg-white text-black/50"
+          }`}
+        >
+          {label}
+        </p>
+      )}
+      {run.map((slide, i) => {
+        const texts = stacked
+          .map((p) => ({ key: p.version, text: slide.linesByVersion?.[p.version]?.trim() ?? "" }))
+          .filter((t) => t.text);
+        if (!texts.length) texts.push({ key: "", text: (slide.lines ?? []).join(" ") });
+        return (
+          <FollowSlide key={slide.id ?? i} live={i === live} isDark={isDark} className="space-y-2">
+            {texts.map((t) => (
+              <p key={t.key} className="leading-relaxed">
+                {renderInline(t.text)}
+              </p>
+            ))}
+          </FollowSlide>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Following: what comes after this set, in view as it ends, so the band can
+ *  get ready. */
+function NextUp({
+  title,
+  songKey,
+  mutedClass,
+}: {
+  title: string;
+  songKey?: string;
+  mutedClass: string;
+}) {
+  return (
+    <div className="px-4 pb-6">
+      <p
+        className={`text-[10px] uppercase tracking-wider ${mutedClass}`}
+        style={{ fontFamily: FONT_FAMILY_CSS.mono }}
+      >
+        Next{songKey && ` · Key ${songKey}`}
+      </p>
+      <p className="font-semibold">{title}</p>
+    </div>
+  );
+}
+
+function MediaSlide({ slide, still = false }: { slide: PhoneSlide; still?: boolean }) {
+  // Following: a video's first frame, with nothing to press: the leader plays
+  // it, and the sound belongs to the room.
+  if (still && slide.youtubeId) {
+    return <img src={youtubePosterUrl(slide.youtubeId)} alt="" className="w-full" />;
+  }
+  if (still && slide.videoUrl) {
+    return (
+      <video
+        className="pointer-events-none w-full bg-black"
+        // A start time makes iPhones paint the first frame.
+        src={`${slide.videoUrl}#t=0.001`}
+        muted
+        playsInline
+        preload="metadata"
+      />
+    );
+  }
+
   // YouTube → privacy-friendly nocookie embed.
   if (slide.youtubeId) {
     return (
@@ -1206,7 +1496,11 @@ function SlideBlock({
   isDark,
   chordConfig,
   showChords,
+  follow,
 }: {
+  /** Following: how many lines each of its slides has, and which one is live
+   *  (anything outside them = not in this block). */
+  follow?: { counts: number[]; live: number };
   section: string | undefined;
   lines: string[];
   roles?: (Role | null)[];
@@ -1221,30 +1515,47 @@ function SlideBlock({
   const chords: SongChords | undefined = chordConfig
     ? { key: chordConfig.key, display: chordConfig.display }
     : undefined;
+  const gap = showChords ? "space-y-2" : "space-y-1";
+  const rows = lines.map((line, j) => (
+    <ChordLine
+      key={j}
+      line={
+        chordConfig && chordConfig.writtenKey !== chordConfig.key
+          ? transposeLyrics(line, chordConfig.writtenKey, chordConfig.key)
+          : line
+      }
+      chords={chords}
+      show={showChords}
+      role={roles?.[j]}
+      lang={langs?.[j]}
+      style={lineSerifStyle(serifFont, line, langs?.[j])}
+      roleMark={!!roleStyle?.marks && !!roles && startsRoleRun(roles, j)}
+      className={`leading-relaxed ${roleLineClass(roles, j, roleStyle?.align)}`}
+      chordClassName="text-[0.7em] font-semibold"
+      chordStyle={{ fontFamily: "'Space Mono', monospace" }}
+    />
+  ));
   return (
-    <div className={showChords ? "space-y-2" : "space-y-1"}>
+    <div className={gap}>
       {section?.trim() && (
         <p className={`text-xs uppercase tracking-widest ${mutedClass}`}>{section}</p>
       )}
-      {lines.map((line, j) => (
-        <ChordLine
-          key={j}
-          line={
-            chordConfig && chordConfig.writtenKey !== chordConfig.key
-              ? transposeLyrics(line, chordConfig.writtenKey, chordConfig.key)
-              : line
-          }
-          chords={chords}
-          show={showChords}
-          role={roles?.[j]}
-          lang={langs?.[j]}
-          style={lineSerifStyle(serifFont, line, langs?.[j])}
-          roleMark={!!roleStyle?.marks && !!roles && startsRoleRun(roles, j)}
-          className={`leading-relaxed ${roleLineClass(roles, j, roleStyle?.align)}`}
-          chordClassName="text-[0.7em] font-semibold"
-          chordStyle={{ fontFamily: "'Space Mono', monospace" }}
-        />
-      ))}
+      {follow
+        ? follow.counts.map((n, i) => {
+            const from = follow.counts.slice(0, i).reduce((a, b) => a + b, 0);
+            return (
+              <FollowSlide
+                key={i}
+                live={i === follow.live}
+                isDark={isDark}
+                marks={roleStyle?.marks}
+                className={gap}
+              >
+                {rows.slice(from, from + n)}
+              </FollowSlide>
+            );
+          })
+        : rows}
     </div>
   );
 }

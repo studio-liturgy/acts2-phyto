@@ -89,25 +89,33 @@ export interface ViewerPrefs {
   showChords: boolean;
 }
 
-export function loadPrefs(): ViewerPrefs {
+/** Whose choices these are: the gathering link's, or the band link's, kept
+ *  apart so a musician's larger text and chords don't follow them to the
+ *  gathering link. */
+export type PrefsScope = "viewer" | "band";
+
+export function loadPrefs(scope: PrefsScope = "viewer"): ViewerPrefs {
+  // The band is here for the chords.
+  const chordsByDefault = scope === "band";
   try {
+    const chords = localStorage.getItem(`phyto-${scope}-chords`);
     return {
-      isDark: localStorage.getItem("phyto-viewer-dark") !== "false",
-      fontSize: Number(localStorage.getItem("phyto-viewer-fontsize") ?? 1),
-      fontFamily: (localStorage.getItem("phyto-viewer-fontfamily") as FontFamily) ?? "sans",
-      showChords: localStorage.getItem("phyto-viewer-chords") === "true",
+      isDark: localStorage.getItem(`phyto-${scope}-dark`) !== "false",
+      fontSize: Number(localStorage.getItem(`phyto-${scope}-fontsize`) ?? 1),
+      fontFamily: (localStorage.getItem(`phyto-${scope}-fontfamily`) as FontFamily) ?? "sans",
+      showChords: chords === null ? chordsByDefault : chords === "true",
     };
   } catch {
-    return { isDark: true, fontSize: 1, fontFamily: "sans", showChords: false };
+    return { isDark: true, fontSize: 1, fontFamily: "sans", showChords: chordsByDefault };
   }
 }
 
-export function savePrefs(prefs: ViewerPrefs) {
+export function savePrefs(prefs: ViewerPrefs, scope: PrefsScope = "viewer") {
   try {
-    localStorage.setItem("phyto-viewer-dark", String(prefs.isDark));
-    localStorage.setItem("phyto-viewer-fontsize", String(prefs.fontSize));
-    localStorage.setItem("phyto-viewer-fontfamily", prefs.fontFamily);
-    localStorage.setItem("phyto-viewer-chords", String(prefs.showChords));
+    localStorage.setItem(`phyto-${scope}-dark`, String(prefs.isDark));
+    localStorage.setItem(`phyto-${scope}-fontsize`, String(prefs.fontSize));
+    localStorage.setItem(`phyto-${scope}-fontfamily`, prefs.fontFamily);
+    localStorage.setItem(`phyto-${scope}-chords`, String(prefs.showChords));
   } catch {
     // ignore
   }
@@ -124,6 +132,26 @@ export function phoneSetHasChords(set: PhoneSet): boolean {
   if (set.type !== "song") return false;
   if (!set.chords || set.chords.hidden) return false;
   return (set.slides ?? []).some((s) => s.lines?.some((l) => parseChordLine(l).chords.length > 0));
+}
+
+/** What's live, for a viewer that follows it (the band). */
+export interface ViewerLive {
+  setId: string | null;
+  slideId: string | null;
+  /** Which appearance of the slide, when an arrangement repeats a section. */
+  slideOcc?: number;
+}
+
+/** Where the live slide sits in a set's slides as played, or -1. The exact
+ *  appearance is preferred; one that isn't there (the arrangement just
+ *  changed) matches the slide's first. */
+export function livePosition(
+  played: { id?: string }[],
+  live: { slideId: string | null; slideOcc?: number } | null,
+): number {
+  if (!live?.slideId) return -1;
+  const at = played.flatMap((s, i) => (s.id === live.slideId ? [i] : []));
+  return at[live.slideOcc ?? 0] ?? at[0] ?? -1;
 }
 
 /** The link the phone view's QR code carries: the page it's on, minus any

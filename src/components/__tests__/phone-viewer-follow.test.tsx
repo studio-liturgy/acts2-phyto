@@ -1,0 +1,256 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { PhoneViewer } from "@/components/PhoneViewer";
+import type { PhoneSet, ViewerLive } from "@/lib/phone-viewer";
+
+// The gathering viewer following the live slide (the band link): every kind
+// of set, the live slide marked, and the viewer's own browsing left alone.
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const song: PhoneSet = {
+  id: "song",
+  title: "Amazing Grace",
+  type: "song",
+  chords: { key: "G", display: "letters" },
+  slides: [
+    { id: "v1", kind: "lyric", section: "Verse 1", lines: ["(G)Amazing grace", "How sweet"] },
+    { id: "v1b", kind: "lyric", section: "Verse 1", lines: ["That saved"] },
+    { id: "c", kind: "lyric", section: "Chorus", lines: ["(D)My chains are gone"] },
+    { id: "v2", kind: "lyric", section: "Verse 2", lines: ["Twas grace"] },
+  ],
+};
+const callAndResponse: PhoneSet = {
+  id: "car",
+  title: "Psalm 136",
+  type: "song",
+  slides: [
+    {
+      id: "r1",
+      kind: "lyric",
+      section: "Verse 1",
+      lines: ["Give thanks", "His love endures"],
+      roles: ["leader", "people"],
+      roleMarks: true,
+      roleAlign: "split",
+    },
+  ],
+};
+const multilang: PhoneSet = {
+  id: "ml",
+  title: "How Great",
+  type: "song",
+  langs: ["en", "es"],
+  langsShown: ["en"],
+  slides: [
+    {
+      id: "m1",
+      kind: "lyric",
+      section: "Verse 1",
+      lines: ["Oh Lord my God"],
+      lineLangs: ["en"],
+      linesByLang: { en: "Oh Lord my God", es: "Señor mi Dios" },
+    },
+  ],
+};
+const passage: PhoneSet = {
+  id: "ps",
+  title: "John 3:16-17",
+  type: "scripture",
+  versions: ["NIV", "RVR"],
+  slides: [16, 17].map((n) => ({
+    id: `j${n}`,
+    kind: "scripture",
+    importIndex: 0,
+    lines: [`English ${n}`],
+    linesByVersion: { NIV: `English ${n}`, RVR: `Spanish ${n}` },
+    referencesByVersion: { NIV: "John 3:16-17", RVR: "Juan 3:16-17" },
+  })),
+};
+const message: PhoneSet = {
+  id: "msg",
+  title: "Message",
+  type: "message",
+  slides: [
+    { id: "p1", kind: "point", pointType: "statement", lines: ["God is love"] },
+    { id: "s1", kind: "scripture", reference: "1 John 4:8", lines: ["Whoever does not love"] },
+    { id: "i1", kind: "image", imageUrl: "https://x.test/a.jpg" },
+  ],
+};
+const media: PhoneSet = {
+  id: "media",
+  title: "Media",
+  type: "media",
+  slides: [
+    { id: "pic", kind: "image", imageUrl: "https://x.test/pic.jpg" },
+    { id: "yt", kind: "video", youtubeId: "abcdefghijk" },
+    { id: "file", kind: "video", videoUrl: "https://x.test/v.mp4" },
+  ],
+};
+
+describe("PhoneViewer following the live slide", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  const scrolls: ScrollToOptions[] = [];
+  const show = (el: ReactElement) => act(() => root.render(el));
+  const marked = () => [...host.querySelectorAll('[aria-current="true"]')];
+  const live = () => marked()[0]?.textContent ?? null;
+  const tab = (title: string) =>
+    [...host.querySelectorAll("button")].find((b) => b.textContent === title)!;
+  const follow = (
+    sets: PhoneSet[],
+    at: ViewerLive | null,
+    more: Partial<Parameters<typeof PhoneViewer>[0]> = {},
+  ) => show(<PhoneViewer sets={sets} live={at} prefsScope="band" {...more} />);
+
+  beforeEach(() => {
+    scrolls.length = 0;
+    Element.prototype.scrollTo = vi.fn((o: ScrollToOptions) => {
+      scrolls.push(o);
+    }) as unknown as typeof Element.prototype.scrollTo;
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+
+  it("marks the live slide of a song, one slide at a time, with its chords", () => {
+    follow([song], { setId: "song", slideId: "v1" });
+    expect(marked()).toHaveLength(1);
+    expect(live()).toContain("How sweet");
+    expect(live()).not.toContain("That saved");
+    expect(live()).toContain("G");
+    follow([song], { setId: "song", slideId: "v1b" });
+    expect(live()).toContain("That saved");
+    expect(live()).not.toContain("How sweet");
+    follow([song], { setId: "song", slideId: "c" });
+    expect(live()).toContain("chains");
+  });
+
+  it("marks the right repeat of an arranged section", () => {
+    const arrangementsBySet = { song: ["Chorus#0", "Verse 1#0", "Chorus#0", "Verse 2#0"] };
+    follow([song], { setId: "song", slideId: "c", slideOcc: 1 }, { arrangementsBySet });
+    expect(marked()).toHaveLength(1);
+    const slides = [...host.querySelectorAll(".border-l-4")];
+    expect(slides.map((s) => s.textContent?.includes("chains"))).toEqual([
+      true,
+      false,
+      false,
+      true,
+      false,
+    ]);
+    expect(slides.indexOf(marked()[0])).toBe(3);
+  });
+
+  it("skips hidden sections and still marks the right slide", () => {
+    follow([song], { setId: "song", slideId: "v2" }, { hiddenBySet: { song: ["Chorus#0"] } });
+    expect(host.textContent).not.toContain("chains");
+    expect(live()).toContain("Twas");
+  });
+
+  it("keeps Call and Response's sides and marks", () => {
+    follow([callAndResponse], { setId: "car", slideId: "r1" });
+    const people = [...host.querySelectorAll("p")].find((p) => p.textContent?.includes("endures"))!;
+    expect(people.className).toContain("text-right");
+    expect(people.className).toContain("font-bold");
+    const following = host.querySelector(".border-l-4")!.textContent;
+    show(<PhoneViewer key="plain" sets={[callAndResponse]} />);
+    // The same words and marks as the gathering link.
+    expect(host.textContent).toContain(following!);
+  });
+
+  it("lets this phone pick its languages without losing the live slide", () => {
+    follow([multilang], { setId: "ml", slideId: "m1" });
+    expect(live()).toContain("Oh Lord");
+    expect(live()).not.toContain("Señor");
+    act(() => host.querySelector<HTMLElement>('button[aria-pressed="false"]')!.click());
+    expect(live()).toContain("Señor");
+  });
+
+  it("shows a passage verse by verse, in every version, under its reference", () => {
+    follow([passage], { setId: "ps", slideId: "j17" });
+    expect(live()).toBe("English 17Spanish 17");
+    expect(host.textContent).toContain("John 3:16-17 · Juan 3:16-17");
+  });
+
+  it("follows a message through its points, verses and pictures", () => {
+    follow([message], { setId: "msg", slideId: "p1" });
+    expect(live()).toBe("God is love");
+    follow([message], { setId: "msg", slideId: "s1" });
+    expect(live()).toBe("Whoever does not love");
+    expect(host.textContent).toContain("1 John 4:8");
+    follow([message], { setId: "msg", slideId: "i1" });
+    expect(marked()[0].querySelector("img")?.src).toContain("a.jpg");
+  });
+
+  it("shows pictures, and videos as a still with nothing to press", () => {
+    follow([media], { setId: "media", slideId: "pic" });
+    expect(marked()[0].querySelector("img")?.src).toContain("pic.jpg");
+    follow([media], { setId: "media", slideId: "yt" });
+    expect(marked()[0].querySelector("img")?.src).toContain("abcdefghijk");
+    follow([media], { setId: "media", slideId: "file" });
+    const video = marked()[0].querySelector("video")!;
+    expect(video.src).toContain("v.mp4");
+    expect(video.controls).toBe(false);
+    expect(host.querySelector("iframe")).toBeNull();
+  });
+
+  it("opens the set that goes live, and says what comes next", () => {
+    follow([passage, song], { setId: "ps", slideId: "j16" });
+    expect(host.textContent).toContain("Next · Key GAmazing Grace");
+    follow([passage, song], { setId: "song", slideId: "v1" });
+    expect(live()).toContain("How sweet");
+    expect(host.textContent).not.toContain("Next");
+  });
+
+  it("leaves someone looking at another set there until the next set goes live", () => {
+    const sets = [song, passage, message];
+    follow(sets, { setId: "song", slideId: "v1" });
+    act(() => tab("Message").click());
+    expect(marked()).toHaveLength(0);
+    follow(sets, { setId: "song", slideId: "c" });
+    expect(host.textContent).toContain("God is love");
+    // Back to live, by hand.
+    act(() => tab("Back to live").click());
+    expect(live()).toContain("chains");
+    expect(tab("Back to live")).toBeUndefined();
+    // Or when the next set goes live.
+    act(() => tab("Message").click());
+    follow(sets, { setId: "ps", slideId: "j16" });
+    expect(live()).toContain("English 16");
+  });
+
+  it("jumps to the live slide in a set just opened, then glides", () => {
+    follow([song], { setId: "song", slideId: "c" });
+    expect(scrolls.at(-1)?.behavior).toBe("instant");
+    follow([song], { setId: "song", slideId: "v2" });
+    expect(scrolls.at(-1)?.behavior).toBe("smooth");
+  });
+
+  it("opens the live set once it arrives, and the first one while nothing is live", () => {
+    follow([song], null);
+    expect(host.textContent).toContain("Amazing");
+    expect(marked()).toHaveLength(0);
+    follow([song], { setId: "ps", slideId: "j16" });
+    expect(marked()).toHaveLength(0);
+    follow([song, passage], { setId: "ps", slideId: "j16" });
+    expect(live()).toContain("English 16");
+  });
+
+  it("changes nothing for a viewer that doesn't follow", () => {
+    show(<PhoneViewer sets={[song, passage]} />);
+    expect(host.querySelector(".border-l-4")).toBeNull();
+    expect(host.textContent).not.toContain("Next");
+    expect(host.textContent).not.toContain("(G)");
+  });
+
+  it("shows chords by default and keeps the band's choices apart from the link's", () => {
+    follow([song], { setId: "song", slideId: "v1" });
+    expect(localStorage.getItem("phyto-band-chords")).toBe("true");
+    expect(localStorage.getItem("phyto-viewer-chords")).toBeNull();
+  });
+});
