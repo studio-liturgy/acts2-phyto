@@ -115,3 +115,70 @@ describe("leading the band with no screen", () => {
     expect(setBand).toHaveBeenCalledWith(true);
   });
 });
+
+// The pedal on a video slide, the way the desktop presenter treats Space and
+// the arrows (lib/pedal.ts): the first press plays it; a press while it
+// plays, or once it has ended, moves on; Space while it plays pauses it.
+describe("the pedal on a video slide", () => {
+  const filmFirst = {
+    id: "g2",
+    name: "Film night",
+    setIds: ["f", "s"],
+    ...base,
+  } as unknown as Gathering;
+  const press = (key: string) =>
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    });
+  const video = () => host.querySelector('[aria-current="true"] video') as HTMLVideoElement;
+  beforeEach(() => {
+    useLibrary.setState({ gatherings: { g1: gathering, g2: filmFirst } });
+    useGatheringSections.setState({ loaded: { g1: true, g2: true } });
+    useLive.getState().go("f", "f1");
+  });
+
+  it("leading the band: plays it here with its sound, then moves on once it ends", () => {
+    act(() => root.render(<Deck gatheringId="g2" slug="my-church" lead />));
+    press("ArrowRight");
+    expect(useLive.getState()).toMatchObject({ slideId: "f1", videoEnded: false });
+    expect(useLive.getState().videoCmd?.action).toBe("play");
+    expect(video().muted).toBe(false);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    expect(host.querySelector('[aria-label="Pause video"]')).not.toBeNull();
+
+    // This phone's own copy ending is what lets the pedal move on.
+    act(() => video().dispatchEvent(new Event("ended")));
+    expect(host.querySelector('[aria-label="Play video"]')).not.toBeNull();
+    press("ArrowRight");
+    expect(useLive.getState().slideId).toBe("s1");
+  });
+
+  it("leading the band: Space pauses it while it plays; Next moves on mid-video", () => {
+    act(() => root.render(<Deck gatheringId="g2" slug="my-church" lead />));
+    press(" ");
+    expect(useLive.getState().videoCmd?.action).toBe("play");
+    press(" ");
+    expect(useLive.getState().videoCmd?.action).toBe("pause");
+    expect(useLive.getState().slideId).toBe("f1");
+    press(" ");
+    press("PageDown");
+    expect(useLive.getState().slideId).toBe("s1");
+    // Previous always steps back, video or not.
+    press("ArrowLeft");
+    expect(useLive.getState().slideId).toBe("f1");
+  });
+
+  it("the phone remote's band view: plays it on the screen, muted here, on once the screen's copy ends", () => {
+    act(() => root.render(<Deck gatheringId="g2" slug="my-church" />));
+    // The band is on (beforeEach), so the band view shows.
+    expect(host.querySelector('[aria-label="Play video"]')).not.toBeNull();
+    press("ArrowRight");
+    expect(useLive.getState().videoCmd?.action).toBe("play");
+    expect(video().muted).toBe(true);
+    expect(useLive.getState().slideId).toBe("f1");
+    // The screen reports the end through the room (remote-client "ended").
+    act(() => useLive.getState().videoFinished());
+    press("ArrowRight");
+    expect(useLive.getState().slideId).toBe("s1");
+  });
+});
