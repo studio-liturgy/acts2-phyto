@@ -104,6 +104,7 @@ import {
   looksLikeNumberChordStream,
   caretAfterLyricEdit,
   caretAfterRowEdit,
+  cleanSectionLabels,
   lyricCaretForStoredLine,
   normaliseKeyTag,
   numberToChord,
@@ -2732,7 +2733,16 @@ function Importers({
   const handleLyricsPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const pasted = e.clipboardData.getData("text");
     const normalised = normaliseChordSheet(pasted);
-    if (normalised === pasted) return; // nothing chord-shaped — let the browser paste
+    if (normalised === pasted) {
+      // Nothing chord-shaped. Plain lyrics can still carry "[Chorus] x3", which
+      // would be projected; otherwise let the browser paste.
+      const cleaned = cleanSectionLabels(pasted);
+      if (cleaned === pasted) return;
+      const { selectionStart, selectionEnd } = e.currentTarget;
+      e.preventDefault();
+      commitFromBox(boxText.slice(0, selectionStart) + cleaned + boxText.slice(selectionEnd));
+      return;
+    }
     // Divided the same way a search-imported song is: --- every linesPer real
     // lyric lines, so a pasted chord sheet lands pre-split into slides instead
     // of arriving as one continuous, undivided block.

@@ -67,9 +67,16 @@ function parseChord(token: string): ParsedChord | null {
   return { root: m[1], quality: m[2] ?? "", bass: m[3] || undefined };
 }
 
-/** True when the text inside a pair of brackets is a chord rather than a lyric aside. */
+/** "No chord": the band stops and the voices carry on. It sits in a chord row
+ *  like any chord, so it is stored and shown as one, but it has no root:
+ *  `parseChord` doesn't know it, which is what leaves it alone when a song is
+ *  transposed, numbered or has its key guessed. */
+const NO_CHORD_RE = /^(?:N\.?C\.?|N\/C)$/;
+
+/** True when the text inside a pair of brackets is a chord (or the "N.C." that
+ *  stands in for one) rather than a lyric aside. */
 export function isChordToken(token: string): boolean {
-  return parseChord(token) !== null;
+  return parseChord(token) !== null || NO_CHORD_RE.test(token);
 }
 
 function pitchOf(note: string): number | null {
@@ -760,6 +767,21 @@ interface RowLayoutLine {
 }
 
 /**
+ * A chord row stored as if it were a lyric, from before "N.C." was read as a
+ * chord. It belongs to the lyric under it, so it gets no separating blank: the
+ * next edit then reads the two as a pair and puts the chords where they go.
+ */
+function isStrayNoChordRow(stored: string): boolean {
+  return (
+    parseRawChordLine(stored).chords.length === 0 &&
+    stored
+      .trim()
+      .split(/\s+/)
+      .some((t) => NO_CHORD_RE.test(t))
+  );
+}
+
+/**
  * The one place that walks stored lyrics into box lines. `inlineToChordRows`
  * is a thin wrapper over this; `insertChordAtBoxOffset` needs the same walk to
  * map a caret position in the box back to a (stored line, column) — building
@@ -779,7 +801,12 @@ function buildChordRowLayout(lyrics: string, render: (chord: string) => string):
     }
     // A lone row followed by a lyric would be read back as that lyric's chords,
     // so a blank line keeps the instrumental break separate.
-    if (rendered.length === 1 && rendered[0].trim() !== "" && isChordRow(rendered[0])) {
+    if (
+      rendered.length === 1 &&
+      rendered[0].trim() !== "" &&
+      isChordRow(rendered[0]) &&
+      !isStrayNoChordRow(storedLines[i])
+    ) {
       const next = storedLines[i + 1];
       if (next !== undefined && next.trim() !== "")
         out.push({ text: "", storedLine: null, kind: "blank" });
@@ -1438,12 +1465,80 @@ export function looksLikeNumberChordStream(text: string): boolean {
   return !looksLikeChordStream(text) && looksLikeChordStream(text, { numbers: true });
 }
 
+/** How a chart says "play it again": x3, 3x, ×3, 3 times, bracketed or not. */
+const REPEAT = String.raw`[([]?\s*(?:[x×]\s*\d{1,2}|\d{1,2}\s*(?:[x×]|times))\s*[)\]]?`;
+const ENDING_REPEAT_RE = new RegExp(String.raw`\s+${REPEAT}[\s.:]*$`, "i");
+const OPENING_REPEAT_RE = new RegExp(String.raw`^${REPEAT}(?=$|[\s,.:;-])`, "i");
+
+/** A bracketed label naming a part of a song: "Chorus", "Final Chorus 2". */
+const SECTION_WORD_RE =
+  /\b(intro|verse|(pre[-\s]?|post[-\s]?)?chorus|bridge|outro|tag|interlude|refrain|instrumental|ending|vamp|turnaround|solo|hook|coda)\b/i;
+
+/**
+ * Drop the marks tab sites hang on a chord row, which otherwise stop the row
+ * reading as chords and put it on the slide: an asterisk ("G*", a footnote
+ * such as "strum once") and a repeat at its end ("G D x2"). Only on a line
+ * that is nothing but chords without them, or on a ChordPro "[G*]", so the
+ * same marks in a lyric stay. An asterisk becomes a space, because the columns
+ * of a chord row say which word its chords sit over.
+ */
+function dropChordMarks(line: string): string {
+  const bare = line
+    .replace(/(?<=[^\s|*])\*+(?=[\s|)]|$)/g, (stars) => " ".repeat(stars.length))
+    .replace(ENDING_REPEAT_RE, "");
+  if (isChordRow(bare) || streamChords(bare) || barLineChords(bare)) return bare;
+  return line.replace(/\[([^\][*]+)\*+\]/g, (whole, token: string) =>
+    isChordToken(token) ? `[${token}]` : whole,
+  );
+}
+
+/**
+ * Leave a section label alone on its line. Anything after it ("[Chorus] x3",
+ * "[Bridge] softly") stops the line reading as a label, so the whole of it
+ * would be projected. Notes to the band are dropped; chords ("[Intro] G D Em")
+ * and what looks like a line of the song (four words or more) are real
+ * content and move to a line of their own.
+ */
+function cleanSectionLabel(line: string): string {
+  const bracketed = /^\s*\[([^\][]+)\](.*)$/.exec(line);
+  if (!bracketed) {
+    // Without brackets only a repeat is certain to be a note: "Chorus of
+    // angels" is a lyric.
+    const name = line.trim().replace(ENDING_REPEAT_RE, "");
+    return name !== line.trim() && SECTION_RE.test(name) ? `[${name}]` : line;
+  }
+  const name = bracketed[1].trim().replace(ENDING_REPEAT_RE, "");
+  // "[G]Angels": a ChordPro chord, not a label.
+  if (isChordToken(name)) return line;
+  const rest = bracketed[2].replace(/^[\s:]+/, "").trim();
+  const repeat = OPENING_REPEAT_RE.test(rest);
+  if (!SECTION_WORD_RE.test(name)) {
+    return repeat && rest.replace(OPENING_REPEAT_RE, "") === "" ? `[${name}]` : line;
+  }
+  const label = `[${name}]`;
+  if (!rest) return name === bracketed[1].trim() ? line : label;
+  const chords = dropChordMarks(rest);
+  // The blank line keeps the chords off whatever comes next.
+  if (isChordRow(chords) || barLineChords(chords)) return `${label}\n${chords}\n`;
+  const note = repeat || /^\(.*\)$/.test(rest) || rest.split(/\s+/).length < 4;
+  return note ? label : `${label}\n${rest}`;
+}
+
+/** A paste with the notes on its section labels gone (see cleanSectionLabel);
+ *  the same string when there are none. */
+export function cleanSectionLabels(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const cleaned = lines.map(cleanSectionLabel);
+  return cleaned.some((l, i) => l !== lines[i]) ? cleaned.join("\n") : text;
+}
+
 /**
  * Fold any recognised chord-sheet layout into the inline bracket format, so the
  * rest of the app only ever deals with one representation. Text that isn't
  * chord-shaped comes back untouched, making this safe to run over any paste.
  */
-export function normaliseChordSheet(text: string): string {
+export function normaliseChordSheet(pasted: string): string {
+  const text = cleanSectionLabels(pasted).split(/\r?\n/).map(dropChordMarks).join("\n");
   if (looksLikeChordPro(text)) return chordProToInline(text);
   if (looksLikeChordStream(text)) return chordStreamToInline(text);
   if (looksLikeNumberChordStream(text))
@@ -1461,7 +1556,7 @@ export function normaliseChordSheet(text: string): string {
       .join("\n");
     return chordRowsToInline(barred);
   }
-  return text;
+  return pasted;
 }
 
 /**

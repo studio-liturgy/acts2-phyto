@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { applyDividers } from "../apply-dividers";
 import {
   boxOffsetLine,
   breakLineAtBoxOffset,
@@ -11,6 +12,7 @@ import {
   chordRowsToInline,
   clearChordsAtBoxOffset,
   barLineChords,
+  cleanSectionLabels,
   chordStreamToInline,
   chordToNumber,
   diatonicChords,
@@ -1322,5 +1324,178 @@ describe("toChordSegments", () => {
       { chord: undefined, text: "sound", space: true },
       { chord: "D", text: "", space: false },
     ]);
+  });
+});
+
+describe("normaliseChordSheet: chords marked with an asterisk", () => {
+  it("reads the row as chords and keeps them over the same words", () => {
+    const sheet = (mark: string) =>
+      [
+        "[Verse 1]",
+        "G              D7       G",
+        "Angels we have heard on high",
+        `G${mark}                D7   G`,
+        "And the mountains in reply",
+      ].join("\n");
+    expect(normaliseChordSheet(sheet("*"))).toBe(normaliseChordSheet(sheet(" ")));
+    expect(normaliseChordSheet(sheet("*"))).toBe(
+      [
+        "[Verse 1]",
+        "(G)Angels we have (D7)heard on (G)high",
+        "(G)And the mountains (D7)in (G)reply",
+      ].join("\n"),
+    );
+  });
+
+  it("splits the slides as if the asterisk weren't there", () => {
+    const sheet = "G\nOne\nG\nTwo\nG*   D7\nThree now\nG\nFour";
+    expect(applyDividers(normaliseChordSheet(sheet), 2)).toBe(
+      "(G)One\n(G)Two\n---\n(G)Three (D7)now\n(G)Four",
+    );
+  });
+
+  it("handles several marks, bar lines and ChordPro", () => {
+    expect(normaliseChordSheet("C**   G/B*\nfirst line\nAm*\nsecond line")).toBe(
+      "(C)first (G/B)line\n(Am)second line",
+    );
+    expect(normaliseChordSheet("|G* ///|C* ///|\nC\nfirst\nAm\nsecond")).toBe(
+      "(G) (C)\n(C)first\n(Am)second",
+    );
+    expect(normaliseChordSheet("{title: T}\n[G*]Angels we have [D7]heard")).toBe(
+      "(G)Angels we have (D7)heard",
+    );
+  });
+
+  it("leaves asterisks in lyrics, and pastes that aren't chord sheets, alone", () => {
+    expect(normaliseChordSheet("C\nfirst line*\nAm\n* second line")).toBe(
+      "(C)first line*\n(Am)* second line",
+    );
+    for (const plain of ["G*\nJust a lyric", "Come* and see\r\nA* star"]) {
+      expect(normaliseChordSheet(plain)).toBe(plain);
+    }
+  });
+});
+
+describe("cleanSectionLabels (notes after a section label)", () => {
+  it("drops a repeat however it's written", () => {
+    for (const l of [
+      "[Chorus] x3",
+      "[Chorus] (x3)",
+      "[Chorus]: X 3",
+      "[Chorus] 3x",
+      "[Chorus] ×3",
+      "[Chorus] 3 times",
+      "[Chorus x3]",
+      "[Chorus (3x)]",
+      "Chorus x3",
+      "Chorus (x3)",
+    ]) {
+      expect(cleanSectionLabels(l), l).toBe("[Chorus]");
+    }
+    expect(cleanSectionLabels("[Verse 2] x2")).toBe("[Verse 2]");
+    expect(cleanSectionLabels("[Riff] x2")).toBe("[Riff]");
+    expect(cleanSectionLabels("[Chorus] x3\r\nSing\r\n")).toBe("[Chorus]\nSing\n");
+    expect(cleanSectionLabels("[Chorus]\r\nSing")).toBe("[Chorus]\r\nSing");
+  });
+
+  it("drops other notes to the band", () => {
+    expect(cleanSectionLabels("[Chorus] softly")).toBe("[Chorus]");
+    expect(cleanSectionLabels("[Final Chorus] *")).toBe("[Final Chorus]");
+    expect(cleanSectionLabels("[Bridge] (repeat and build up slowly)")).toBe("[Bridge]");
+    expect(cleanSectionLabels("[Chorus] x2, then straight to the bridge")).toBe("[Chorus]");
+  });
+
+  it("keeps chords and whole lyric lines that share the label's line", () => {
+    expect(cleanSectionLabels("[Intro] G D/F# Em C x2")).toBe("[Intro]\nG D/F# Em C\n");
+    expect(cleanSectionLabels("[Chorus] Come on ring those bells")).toBe(
+      "[Chorus]\nCome on ring those bells",
+    );
+  });
+
+  it("leaves everything else alone", () => {
+    for (const l of [
+      "[Chorus]",
+      "Chorus",
+      "[G]Angels we have",
+      "[G] x2",
+      "[N.C.]Angels we have",
+      "Chorus of angels sing",
+      "Sing it x3",
+      "",
+    ]) {
+      expect(cleanSectionLabels(l), l).toBe(l);
+    }
+  });
+
+  it("splits a chord sheet's slides as if the note weren't there", () => {
+    const sheet = (note: string) =>
+      [
+        `[Chorus]${note}`,
+        "G                        Am",
+        "Come on ring those bells light the Christmas tree",
+        "D7                G",
+        "Jesus is the King born for you and me",
+        "                         Am",
+        "Come on ring those bells everybody say",
+        "D7                          Am   G",
+        "Jesus we remember this Your Birthday",
+      ].join("\n");
+    const slides = applyDividers(normaliseChordSheet(sheet(" x3")), 2);
+    expect(slides).toBe(applyDividers(normaliseChordSheet(sheet("")), 2));
+    expect(slides.split("\n---\n")).toHaveLength(2);
+    expect(slides.startsWith("[Chorus]\n(G)Come on")).toBe(true);
+  });
+
+  it("reads a chord row that ends in a repeat", () => {
+    expect(normaliseChordSheet("[Intro] G D x2\n[Verse 1]\nC  G x2\nOh come\nAm\nNow")).toBe(
+      "[Intro]\n(G) (D)\n\n[Verse 1]\n(C)Oh (G)come\n(Am)Now",
+    );
+  });
+});
+
+describe("N.C. (no chord)", () => {
+  const sheet = [
+    "[Verse]",
+    "N.C.      C    D",
+    "Feliz Navidad,",
+    "      G",
+    "Feliz Navidad,",
+    "      C                 D     G",
+    "Feliz Navidad, próspero año y felicidad.",
+  ].join("\n");
+  const stored = normaliseChordSheet(sheet);
+
+  it("reads the row as chords, however it's written", () => {
+    expect(stored.split("\n")[1]).toBe("(N.C.)Feliz (C)Navidad,(D)");
+    for (const t of ["N.C.", "N.C", "NC", "N/C"]) expect(isChordToken(t), t).toBe(true);
+    for (const t of ["nc", "No", "N", "NCC"]) expect(isChordToken(t), t).toBe(false);
+  });
+
+  it("never reaches the slides, and doesn't count as a lyric line", () => {
+    expect(hideChords(stored)).not.toContain("N.C.");
+    expect(applyDividers(stored, 2).split("\n---\n")).toHaveLength(2);
+    expect(isInstrumentalSlide({ kind: "lyric", lines: ["(N.C.)"] })).toBe(true);
+  });
+
+  it("stays put when the song is transposed, numbered or has its key guessed", () => {
+    expect(transposeLyrics("(N.C.)Feliz (C)Navidad", "G", "A")).toBe("(N.C.)Feliz (D)Navidad");
+    expect(lyricsToNumbers("(N.C.)Feliz (C)Navidad", "G")).toBe("(N.C.)Feliz (4)Navidad");
+    expect(guessKey(stored)).toBe("G");
+  });
+
+  it("survives the editor's chord rows", () => {
+    const box = inlineToChordRows(stored);
+    expect(readChordRows(box, stored)).toBe(stored);
+    expect(readChordRows(box.replace("año", "ano"), stored)).toBe(stored.replace("año", "ano"));
+  });
+
+  it("is picked up in a song pasted before, at its next edit", () => {
+    const old = "[Verse]\nN.C.      C    D\nFeliz Navidad,\n---\n(G)Next line";
+    const box = inlineToChordRows(old);
+    expect(box).toBe("[Verse]\nN.C.      C    D\nFeliz Navidad,\n---\nG\nNext line");
+    const opts = { snap: false };
+    expect(readChordRows(box.replace("Next", "Last"), old, opts)).toBe(
+      "[Verse]\n(N.C.)Feliz Navi(C)dad,(D)\n---\n(G)Last line",
+    );
   });
 });
