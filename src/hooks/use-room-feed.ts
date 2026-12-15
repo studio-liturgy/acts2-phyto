@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createStore, type StoreApi } from "zustand/vanilla";
+import type { VideoClock } from "@/lib/video-time";
 import {
   BAND_OFF_CODE,
   PartsBuffer,
@@ -22,6 +24,10 @@ export interface RoomFeed {
   /** The room refused this band socket, or cut it off: the band is off. It
    *  asks again now and then, so the page picks up when it's turned on. */
   off: boolean;
+  /** Where the live video is, as whatever plays it with sound last said, and
+   *  when that came (ms). A store, not state: it changes a few times a
+   *  second, and only a playing video needs it. */
+  videoClock: StoreApi<VideoClock | null>;
   /** Send to the room while connected (the screen's video reports); dropped
    *  while reconnecting. */
   send: (m: ScreenToRoom) => void;
@@ -47,6 +53,7 @@ export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): Roo
   const [connected, setConnected] = useState(false);
   const [off, setOff] = useState(false);
   const sockRef = useRef<WebSocket | null>(null);
+  const [videoClock] = useState(() => createStore<VideoClock | null>(() => null));
 
   useEffect(() => {
     let stopped = false;
@@ -103,6 +110,8 @@ export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): Roo
             held = { ...held, [done.id]: m.v };
             setSets((prev) => ({ ...prev, [done.id]: done }));
           }
+        } else if (m.t === "vtime") {
+          videoClock.setState({ slideId: m.slideId, current: m.current, at: Date.now() });
         } else if (m.t === "live") {
           if (m.seq < lastSeq) return;
           lastSeq = m.seq;
@@ -140,12 +149,12 @@ export function useRoomFeed(slug: string, role: "band" | "screen" = "band"): Roo
       sockRef.current?.close(1000);
       sockRef.current = null;
     };
-  }, [slug, role]);
+  }, [slug, role, videoClock]);
 
   const send = useCallback((m: ScreenToRoom) => {
     const s = sockRef.current;
     if (s?.readyState === WebSocket.OPEN) s.send(JSON.stringify(m));
   }, []);
 
-  return { meta, sets, live, connected, off, send };
+  return { meta, sets, live, connected, off, videoClock, send };
 }

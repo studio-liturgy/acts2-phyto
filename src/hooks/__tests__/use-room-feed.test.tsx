@@ -181,6 +181,16 @@ describe("useRoomFeed", () => {
     expect(FakeSocket.all.length).toBe(count + 1);
   });
 
+  it("keeps the playing video's time, stamped when it came, outside React's state", () => {
+    const s = start("band");
+    const before = feed;
+    vi.setSystemTime(5000);
+    s.receive({ t: "vtime", slideId: "v", current: 3, duration: 60 });
+    expect(feed.videoClock.getState()).toEqual({ slideId: "v", current: 3, at: 5000 });
+    // Nothing re-rendered for it.
+    expect(feed).toBe(before);
+  });
+
   it("sends only while connected", () => {
     const s = start("screen");
     act(() => feed.send({ t: "ended", nonce: 2 }));

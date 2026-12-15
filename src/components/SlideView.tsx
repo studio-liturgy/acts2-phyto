@@ -20,6 +20,8 @@ import {
 } from "@/lib/langs";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BackgroundOverride } from "@/lib/background-override";
+import type { StoreApi } from "zustand/vanilla";
+import type { VideoClock } from "@/lib/video-time";
 
 /**
  * Call and Response on a slide: a gap wherever the reader changes, and the
@@ -97,7 +99,12 @@ const youtubePoster = youtubePosterUrl;
  */
 const YT_ORIGIN = "https://www.youtube-nocookie.com";
 
-function VideoLayer({
+/** How far (seconds) a band phone's video may drift from the one with the
+ *  sound before it jumps back in step. Under this, nudging it would only make
+ *  it stutter. */
+const SYNC_SLACK_S = 0.6;
+
+export function VideoLayer({
   slide,
   variant,
   videoCmd,
@@ -105,8 +112,16 @@ function VideoLayer({
   onTime,
   active = true,
   playbackEnabled = true,
+  muted = false,
+  syncTo,
 }: {
-  slide: Slide;
+  slide: Pick<Slide, "title" | "videoSource" | "videoUrl" | "youtubeId"> & { id?: string };
+  /** Silent, with no controls: the band's phones, where the sound belongs to
+   *  the leader's phone or the screen. */
+  muted?: boolean;
+  /** Where the video with the sound is (see useRoomFeed): played along with,
+   *  jumping back in step when it drifts. */
+  syncTo?: StoreApi<VideoClock | null>;
   variant: "stage" | "thumb" | "preview";
   videoCmd?: LiveState["videoCmd"];
   onEnded?: () => void;
@@ -154,6 +169,38 @@ function VideoLayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isStage, active, playbackEnabled, action, videoCmd?.nonce]);
 
+  // Where the YouTube player says it is (from its infoDelivery messages).
+  const ytAt = useRef<{ current: number; at: number } | null>(null);
+
+  // Band phones: keep in step with the video that has the sound.
+  useEffect(() => {
+    if (!isStage || !active || !syncTo) return;
+    const follow = (c: VideoClock | null) => {
+      if (!c || (slide.id && c.slideId !== slide.id)) return;
+      const going = action === "play" || action === "restart";
+      const target = c.current + (going ? (Date.now() - c.at) / 1000 : 0);
+      const el = videoRef.current;
+      if (el) {
+        if (Math.abs(el.currentTime - target) > SYNC_SLACK_S) el.currentTime = target;
+        if (going && el.paused && !el.ended) el.play().catch(() => {});
+        return;
+      }
+      const yt = iframeRef.current?.contentWindow;
+      if (!yt) return;
+      const here = ytAt.current;
+      const now = here ? here.current + (going ? (Date.now() - here.at) / 1000 : 0) : null;
+      if (now === null || Math.abs(now - target) > SYNC_SLACK_S) {
+        yt.postMessage(
+          JSON.stringify({ event: "command", func: "seekTo", args: [target, true] }),
+          YT_ORIGIN,
+        );
+        ytAt.current = { current: target, at: Date.now() };
+      }
+    };
+    follow(syncTo.getState());
+    return syncTo.subscribe(follow);
+  }, [isStage, active, syncTo, slide.id, action, videoCmd?.nonce]);
+
   // Mount the YouTube iframe on first play; unmount it (back to the poster)
   // once this slide is no longer the live one so it resets for next time.
   useEffect(() => {
@@ -194,6 +241,7 @@ function VideoLayer({
     // half-second.
     const dispatch = (first: boolean) => {
       send("addEventListener", ["onStateChange"]);
+      if (muted) send("mute");
       if ((action === "restart" || action === "stop") && first) send("seekTo", [0, true]);
       else if (videoCmd?.seekTo !== undefined && first) send("seekTo", [videoCmd.seekTo, true]);
       if (action === "play" || action === "restart") send("playVideo");
@@ -231,8 +279,10 @@ function VideoLayer({
         const d = JSON.parse(ev.data);
         if (d?.event !== "infoDelivery" || !d.info) return;
         if (typeof d.info.duration === "number") duration = d.info.duration;
-        if (typeof d.info.currentTime === "number")
+        if (typeof d.info.currentTime === "number") {
+          ytAt.current = { current: d.info.currentTime, at: Date.now() };
           onTimeRef.current?.(d.info.currentTime, duration);
+        }
       } catch {
         // non-JSON message from the iframe: ignore
       }
@@ -272,11 +322,12 @@ function VideoLayer({
     if (isStage && ytStarted) {
       const src =
         `https://www.youtube-nocookie.com/embed/${id}` +
-        `?enablejsapi=1&autoplay=1&rel=0&modestbranding=1&playsinline=1&controls=1`;
+        `?enablejsapi=1&autoplay=1&rel=0&modestbranding=1&playsinline=1` +
+        (muted ? "&mute=1&controls=0&disablekb=1" : "&controls=1");
       return (
         <iframe
           ref={iframeRef}
-          className="absolute inset-0 h-full w-full border-0"
+          className={`absolute inset-0 h-full w-full border-0 ${muted ? "pointer-events-none" : ""}`}
           src={src}
           title={slide.title ?? "Video"}
           allow="autoplay; encrypted-media; picture-in-picture"
@@ -315,7 +366,8 @@ function VideoLayer({
           src={slide.videoUrl}
           playsInline
           preload="metadata"
-          controls={isStage}
+          muted={muted}
+          controls={isStage && !muted}
           onEnded={isStage ? onEnded : undefined}
           onTimeUpdate={
             isStage && onTime

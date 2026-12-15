@@ -3,6 +3,8 @@ import { useEffect, useMemo, useState } from "react";
 import { PhoneViewer } from "@/components/PhoneViewer";
 import { APP_NAME } from "@/lib/appConfig";
 import { toPhoneSet } from "@/lib/gathering-phone-sets";
+import { preloadImage, youtubePosterUrl } from "@/lib/media-preload";
+import { gatheringRun, runIndex } from "@/lib/remote-run";
 import { useRoomFeed } from "@/hooks/use-room-feed";
 import { useWakeLock } from "@/hooks/use-wake-lock";
 
@@ -31,7 +33,7 @@ const RECONNECTING_AFTER_MS = 2000;
 
 function Band() {
   const { slug } = Route.useParams();
-  const { meta, sets, live, connected, off } = useRoomFeed(slug, "band");
+  const { meta, sets, live, connected, off, videoClock } = useRoomFeed(slug, "band");
   useWakeLock();
 
   const phoneSets = useMemo(
@@ -40,6 +42,24 @@ function Band() {
       [...new Set(meta?.setIds)].flatMap((id) => (sets[id] ? [toPhoneSet(sets[id])] : [])),
     [meta?.setIds, sets],
   );
+
+  // The page shows the live set; when the next slide opens the next set (a
+  // song's last slide), its picture is fetched ahead, so it's there in time.
+  const run = useMemo(
+    () => gatheringRun(meta?.setIds ?? [], sets, meta?.arranged, meta?.hidden),
+    [meta, sets],
+  );
+  const at = live ? runIndex(run, live) : -1;
+  const next = at >= 0 ? run[at + 1] : undefined;
+  const nextSlide =
+    next && next.setId !== live?.setId
+      ? sets[next.setId]?.slides.find((s) => s.id === next.slideId)
+      : undefined;
+  const nextPicture =
+    nextSlide?.imageUrl ?? (nextSlide?.youtubeId ? youtubePosterUrl(nextSlide.youtubeId) : null);
+  useEffect(() => {
+    if (nextPicture) void preloadImage(nextPicture).catch(() => {});
+  }, [nextPicture]);
 
   const [reconnecting, setReconnecting] = useState(false);
   useEffect(() => {
@@ -71,6 +91,7 @@ function Band() {
         arrangementsBySet={meta.arranged}
         live={live}
         prefsScope="band"
+        video={{ cmd: live?.videoCmd, clock: videoClock }}
       />
       {reconnecting && (
         <p

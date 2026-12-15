@@ -76,12 +76,20 @@ export type RemoteToRoom =
   | { t: "band"; on: boolean; session: RoomSession }
   /** This driver is leaving for good. The room empties, unless another
    *  driver is still connected. */
-  | { t: "reset" };
+  | { t: "reset" }
+  /** The desktop presenter's Stage Output playing a video: its position. */
+  | VideoTimeMsg;
 
-export type ScreenToRoom =
-  | { t: "ended"; nonce: number }
-  /** The live video's position, for the remote's playbar. */
-  | { t: "vtime"; slideId: string | null; current: number; duration: number };
+/** Where the live video is (seconds) and its length, from whatever plays it
+ *  with sound: for the remote's playbar, and for band phones to keep in step. */
+export interface VideoTimeMsg {
+  t: "vtime";
+  slideId: string | null;
+  current: number;
+  duration: number;
+}
+
+export type ScreenToRoom = { t: "ended"; nonce: number } | VideoTimeMsg;
 
 export type RoomToRemote =
   | { t: "auth"; ok: boolean }
@@ -104,7 +112,7 @@ export type RoomToRemote =
   /** A live change, to every driver (its sender too, as the receipt). */
   | { t: "live"; seq: number; live: RemoteLive; by?: string }
   | { t: "ended"; nonce: number }
-  | { t: "vtime"; slideId: string | null; current: number; duration: number };
+  | VideoTimeMsg;
 
 export type RoomToScreen =
   /** First on every connect: `empty` = no remote has sent a gathering (or it
@@ -115,7 +123,9 @@ export type RoomToScreen =
   | { t: "live"; seq: number; live: RemoteLive }
   | { t: "reset" }
   /** To a band socket, just before it's closed: the band is off. */
-  | { t: "off" };
+  | { t: "off" }
+  /** To band sockets: the live video's position, to play along in step. */
+  | VideoTimeMsg;
 
 /** Characters per part. A JS string char is at most 3 UTF-8 bytes, so this
  *  stays under the 1 MiB message cap with room for the envelope. */

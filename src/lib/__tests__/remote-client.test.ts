@@ -8,6 +8,7 @@ vi.mock("@/lib/supabase", () => ({
 
 import { db } from "../db";
 import { useRemote } from "../remote-client";
+import { useVideoTime } from "../video-time";
 import { useLibrary, useLive } from "../store";
 import { plainLive, type RemoteToRoom, type RoomToRemote } from "../remote-protocol";
 import type { Gathering, Set as PhytoSet } from "../types";
@@ -291,4 +292,26 @@ it("a phone layout taking over from the presenter doesn't empty the room", async
   phone();
   expect(s.of("reset")).toEqual([]);
   expect(useRemote.getState()).toMatchObject({ mode: "remote", status: "connecting" });
+});
+
+describe("a playing video's time", () => {
+  it("the desktop sends its Stage Output's, a few times a second", async () => {
+    desktop();
+    const s = await letIn();
+    useVideoTime.setState({ slideId: "v", current: 1, duration: 60 });
+    useVideoTime.setState({ slideId: "v", current: 1.1, duration: 60 });
+    useVideoTime.setState({ slideId: "v", current: 1.2, duration: 60 });
+    expect(s.of("vtime")).toEqual([{ t: "vtime", slideId: "v", current: 1, duration: 60 }]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(s.of("vtime").at(-1)).toEqual({ t: "vtime", slideId: "v", current: 1.2, duration: 60 });
+  });
+
+  it("a phone remote shows the room's, and doesn't send it back", async () => {
+    phone();
+    const s = await letIn();
+    s.receive({ t: "vtime", slideId: "v", current: 7, duration: 60 });
+    expect(useVideoTime.getState()).toMatchObject({ slideId: "v", current: 7 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.of("vtime")).toEqual([]);
+  });
 });

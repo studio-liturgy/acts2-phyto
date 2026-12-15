@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { RoomFeed } from "@/hooks/use-room-feed";
 import type { Set as PhytoSet } from "@/lib/types";
+import type { VideoClock } from "@/lib/video-time";
+import { createStore } from "zustand/vanilla";
 
 // The band page on top of the room's feed.
 
@@ -36,6 +38,7 @@ const presenting: RoomFeed = {
   live: at("a", "a-v"),
   connected: true,
   off: false,
+  videoClock: createStore<VideoClock | null>(() => null),
   send: () => {},
 };
 

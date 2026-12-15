@@ -12,6 +12,14 @@ export interface VideoTime {
   duration: number;
 }
 
+/** A video's position as last reported, and when the report came
+ *  (Date.now()), so a player can reckon where it is now. */
+export interface VideoClock {
+  slideId: string | null;
+  current: number;
+  at: number;
+}
+
 export const useVideoTime = create<VideoTime>(() => ({ slideId: null, current: 0, duration: 0 }));
 
 export const VIDEO_TIME_CHANNEL = "stage-video-time-v1";

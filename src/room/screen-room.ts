@@ -13,6 +13,7 @@ import {
   type RoomToScreen,
   type ScreenToRoom,
   type SetPart,
+  type VideoTimeMsg,
 } from "../lib/remote-protocol";
 import { canDrive, type RoomOwner } from "../lib/screen-auth";
 
@@ -103,14 +104,7 @@ export class ScreenRoom extends DurableObject {
     if (att.role === "screen") {
       const m = parseMessage<ScreenToRoom>(raw);
       if (m?.t === "ended") this.toRemotes({ t: "ended", nonce: m.nonce });
-      else if (m?.t === "vtime") {
-        this.toRemotes({
-          t: "vtime",
-          slideId: m.slideId,
-          current: m.current,
-          duration: m.duration,
-        });
-      }
+      else if (m?.t === "vtime") this.videoTime(m);
       return;
     }
     const m = parseMessage<RemoteToRoom>(raw);
@@ -177,6 +171,9 @@ export class ScreenRoom extends DurableObject {
         this.toRemotes({ t: "live", seq, live: m.live, by: m.by });
         return;
       }
+      case "vtime":
+        this.videoTime(m, ws);
+        return;
       case "reset": {
         // One of several drivers leaving: the others carry on.
         if (this.drivers(ws).length > 0) return;
@@ -284,6 +281,16 @@ export class ScreenRoom extends DurableObject {
 
   private sendScreenCount(except?: WebSocket) {
     this.toRemotes(this.screenCount(except));
+  }
+
+  /** A playing video's position, from a screen or the desktop's Stage Output:
+   *  to the drivers' playbars (not back to its sender) and the band. */
+  private videoTime(m: VideoTimeMsg, from?: WebSocket) {
+    const { slideId, current, duration } = m;
+    const out: VideoTimeMsg = { t: "vtime", slideId, current, duration };
+    this.toRemotes(out, from);
+    const text = JSON.stringify(out);
+    for (const s of this.ctx.getWebSockets("band")) trySend(s, text);
   }
 
   /** To every watcher: the screens and the band's chord charts. */

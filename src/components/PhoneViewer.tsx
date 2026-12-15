@@ -44,6 +44,10 @@ import {
   type ViewerPrefs,
 } from "@/lib/phone-viewer";
 import { youtubePosterUrl } from "@/lib/media-preload";
+import { VideoLayer } from "@/components/SlideView";
+import type { StoreApi } from "zustand/vanilla";
+import type { LiveState } from "@/lib/types";
+import type { VideoClock } from "@/lib/video-time";
 import { moveSwipe, startSwipe, swipeStep, type SwipeTrack } from "@/lib/set-swipe";
 
 /** QR overlay fade, in and out. */
@@ -136,7 +140,11 @@ export function PhoneViewer({
   bare = false,
   live,
   prefsScope = "viewer",
+  video,
 }: {
+  /** Following: the live video's play / pause, and where the one with the
+   *  sound is, so this phone plays it along, muted and in step. */
+  video?: LiveVideo;
   /** Follow the live slide: its set opens as it goes live, and the slide is
    *  highlighted and kept in view. Null = following, nothing live yet. Left
    *  out, the viewer only goes where it's taken. */
@@ -854,6 +862,7 @@ export function PhoneViewer({
                 }
                 serifFont={prefs.fontFamily === "serif" ? "Georgia, serif" : undefined}
                 live={following ? (liveHere ? live : null) : undefined}
+                video={video}
               />
             )}
             {nextSet && (
@@ -1058,7 +1067,9 @@ function SetContent({
   chordConfig,
   serifFont,
   live,
+  video,
 }: {
+  video?: LiveVideo;
   /** Following: the live slide, or null when it isn't in this set. Every
    *  slide then keeps a block of its own, the live one highlighted. */
   live?: ViewerLive | null;
@@ -1086,6 +1097,16 @@ function SetContent({
     arrangedEntries(set.slides ?? [], arrangement).length
       ? arrangedEntries(set.slides ?? [], effectiveArrangement(set.slides ?? [], arrangement))
       : [];
+  // Following, pictures and videos load only for the live slide and the next
+  // (or a set's first, before it's live), and stay once they have.
+  const loaded = useRef(new Set<string>()).current;
+  const near = (slide: PhoneSlide): boolean => {
+    if (liveAt === undefined) return true;
+    const i = slides.indexOf(slide);
+    const key = slide.id ?? `${set.id}:${i}`;
+    if (liveAt >= 0 ? i === liveAt || i === liveAt + 1 : i === 0) loaded.add(key);
+    return loaded.has(key);
+  };
   // Following: where the live slide sits among the slides as played.
   const liveAt =
     live === undefined
@@ -1323,7 +1344,11 @@ function SetContent({
           if (liveAt !== undefined) {
             return (
               <FollowSlide key={i} live={slides.indexOf(slide) === liveAt} isDark={isDark}>
-                <MessageElement slide={slide} isDark={isDark} />
+                {slide.kind === "image" && !near(slide) ? (
+                  <MediaWaiting label="Picture" isDark={isDark} />
+                ) : (
+                  <MessageElement slide={slide} isDark={isDark} />
+                )}
               </FollowSlide>
             );
           }
@@ -1363,7 +1388,23 @@ function SetContent({
                     live={slides.indexOf(slide) === liveAt}
                     isDark={isDark}
                   >
-                    <MediaSlide slide={slide} still />
+                    {slides.indexOf(slide) === liveAt &&
+                    video &&
+                    (slide.youtubeId || slide.videoUrl) ? (
+                      <div className="relative aspect-video w-full bg-black">
+                        <VideoLayer
+                          slide={slide}
+                          variant="stage"
+                          videoCmd={video.cmd}
+                          muted
+                          syncTo={video.clock}
+                        />
+                      </div>
+                    ) : near(slide) ? (
+                      <MediaSlide slide={slide} still />
+                    ) : (
+                      <MediaWaiting label={slide.imageUrl ? "Picture" : "Video"} isDark={isDark} />
+                    )}
                   </FollowSlide>
                 ),
               )}
@@ -1417,6 +1458,26 @@ function MessageElement({ slide, isDark }: { slide: PhoneSlide; isDark: boolean 
     );
   }
   return <p className="font-semibold leading-relaxed">{renderInline(lines.join(" "))}</p>;
+}
+
+/** Following: the live video's commands and where the one with the sound is. */
+export interface LiveVideo {
+  cmd: LiveState["videoCmd"];
+  clock: StoreApi<VideoClock | null>;
+}
+
+/** Following: a picture or video further on, not loaded until it's near. */
+function MediaWaiting({ label, isDark }: { label: string; isDark: boolean }) {
+  return (
+    <div
+      className={`flex aspect-video w-full items-center justify-center text-[10px] uppercase tracking-widest opacity-50 ${
+        isDark ? "bg-white/5" : "bg-black/5"
+      }`}
+      style={{ fontFamily: FONT_FAMILY_CSS.mono }}
+    >
+      {label}
+    </div>
+  );
 }
 
 /** Following: one slide of a set, the live one highlighted (and found by the

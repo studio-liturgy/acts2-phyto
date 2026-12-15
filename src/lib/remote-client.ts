@@ -28,7 +28,7 @@ import {
 } from "./remote-protocol";
 import { isLiveNow } from "./live-session";
 import { hapticRhythm } from "./haptics";
-import { useVideoTime } from "./video-time";
+import { throttleLatest, useVideoTime } from "./video-time";
 
 export type RemoteStatus =
   /** Not started (the Remote button). */
@@ -129,6 +129,13 @@ const hashed = new WeakMap<object, string>();
 function sendMsg(m: RemoteToRoom) {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
 }
+
+/** A few times a second, like the screen link's reports. */
+const sendVideoTime = throttleLatest(
+  (t: { slideId: string | null; current: number; duration: number }) =>
+    sendMsg({ t: "vtime", slideId: t.slideId, current: t.current, duration: t.duration }),
+  300,
+);
 
 /** The gathering's set ids, as this device has them. */
 function setIdsNow(): string[] {
@@ -500,6 +507,11 @@ function enterRoom(mode: "remote" | "presenter", gatheringId: string, slug: stri
     useLibrary.subscribe(scheduleSync),
     useGatheringSections.subscribe(scheduleSync),
     useLive.subscribe(() => (isAdoptedLive() ? settleLive() : syncLive())),
+    // The desktop's Stage Output playing a video: where it is, so band phones
+    // play along in step (and a phone remote's playbar follows it).
+    useVideoTime.subscribe((t) => {
+      if (useRemote.getState().mode === "presenter") sendVideoTime(t);
+    }),
   ];
   document.addEventListener("visibilitychange", onVisible);
   connect();

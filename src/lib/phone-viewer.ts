@@ -20,6 +20,7 @@ export interface PhoneSlide {
   imageUrl?: string;
   videoUrl?: string;
   youtubeId?: string;
+  videoSource?: "youtube" | "file" | "url";
   /** Message-only (kind === "point"): the point layout + its attribution. */
   pointType?: "quote" | "bullets" | "statement";
   attribution?: string;

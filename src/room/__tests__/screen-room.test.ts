@@ -317,3 +317,40 @@ it("a reconnecting band device only gets the sets that changed", async () => {
   const band = await join("band", `s1.${splitSet(song)[0].v}`);
   expect(band.got.map((m) => m.t)).toEqual(["hello", "meta", "live"]);
 });
+
+describe("a playing video's time", () => {
+  const time = { t: "vtime", slideId: "v", current: 12.5, duration: 60 } as const;
+
+  it("from a screen reaches the drivers and the band", async () => {
+    const d = await driver();
+    await bandOn(d);
+    const b = await join("band");
+    const screen = await join("screen");
+    await room.webSocketMessage(screen as never, JSON.stringify(time));
+    expect(d.last("vtime")).toEqual(time);
+    expect(b.last("vtime")).toEqual(time);
+    expect(screen.of("vtime")).toEqual([]);
+  });
+
+  it("from the desktop's Stage Output reaches the band and the other drivers", async () => {
+    const desk = await driver(true);
+    const phone = await driver();
+    await bandOn(desk);
+    const b = await join("band");
+    await say(desk, time);
+    expect(b.last("vtime")).toEqual(time);
+    expect(phone.last("vtime")).toEqual(time);
+    expect(desk.of("vtime")).toEqual([]);
+  });
+
+  it("isn't taken from a band socket or a driver not let in", async () => {
+    const d = await driver();
+    await bandOn(d);
+    const b = await join("band");
+    await room.webSocketMessage(b as never, JSON.stringify(time));
+    const stranger = await join("remote");
+    await say(stranger, time);
+    expect(d.of("vtime")).toEqual([]);
+    expect(b.of("vtime")).toEqual([]);
+  });
+});
