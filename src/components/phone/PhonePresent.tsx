@@ -584,12 +584,18 @@ function ScreenLink({ slug }: { slug: string }) {
 
 /** Disconnect: beside the gathering's name once connected. Asks first, like
  *  End Session. (Before a screen connects, the link page has Cancel.) */
-function DisconnectButton() {
+export function DisconnectButton() {
+  // With a desktop presenter in the room, the screen follows it instead.
+  const presenter = useRemote((s) => s.presenters > 0);
   return (
     <ConfirmPill
       label="Disconnect"
       title="Disconnect the remote?"
-      body="The screen goes black until a remote connects again. The gathering stays live."
+      body={
+        presenter
+          ? "The screen keeps following the presenter on your computer. The gathering stays live."
+          : "The screen goes black until a remote connects again. The gathering stays live."
+      }
       onConfirm={() => useRemote.getState().stop()}
     />
   );

@@ -259,6 +259,18 @@ describe("what lets the phone remote control the slides", () => {
     expect(useRemote.getState().status).toBe("waiting");
   });
 
+  it("knows whether a desktop presenter is among them, until it leaves the room", async () => {
+    phone();
+    const s = await letIn();
+    s.receive({ t: "screens", n: 1, presenters: 1 });
+    expect(useRemote.getState().presenters).toBe(1);
+    s.receive({ t: "screens", n: 1, presenters: 0 });
+    expect(useRemote.getState().presenters).toBe(0);
+    s.receive({ t: "screens", n: 0, presenters: 2 });
+    useRemote.getState().stop();
+    expect(useRemote.getState().presenters).toBe(0);
+  });
+
   it("a presenter alone isn't a reason for another to send the sets", async () => {
     desktop();
     const s = await letIn();

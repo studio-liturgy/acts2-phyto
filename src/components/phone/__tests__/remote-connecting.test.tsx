@@ -14,7 +14,7 @@ vi.mock("@tanstack/react-router", () => ({
     select({ pathname: "/present" }),
 }));
 
-const { RemoteView } = await import("../PhonePresent");
+const { DisconnectButton, RemoteView } = await import("../PhonePresent");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -40,7 +40,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
-  useRemote.setState({ stop: original, status: "idle" });
+  useRemote.setState({ stop: original, status: "idle", presenters: 0 });
   vi.restoreAllMocks();
 });
 
@@ -59,5 +59,29 @@ describe("phone remote: before the room answers", () => {
     at("waiting");
     expect(host.querySelector('[role="status"]')).toBeNull();
     expect(linkPage()).toBe(true);
+  });
+});
+
+describe("phone remote: Disconnect", () => {
+  const ask = () => {
+    act(() => root.render(<DisconnectButton />));
+    const pill = [...host.querySelectorAll("button")].find((b) => b.textContent === "Disconnect")!;
+    act(() => pill.click());
+    return document.body.textContent ?? "";
+  };
+
+  it("says the screen keeps following a desktop presenter", () => {
+    act(() => useRemote.setState({ presenters: 1 }));
+    expect(ask()).toContain(
+      "The screen keeps following the presenter on your computer. The gathering stays live.",
+    );
+    expect(document.body.textContent).not.toContain("goes black");
+  });
+
+  it("says the screen goes black with no desktop presenter", () => {
+    act(() => useRemote.setState({ presenters: 0 }));
+    expect(ask()).toContain(
+      "The screen goes black until a remote connects again. The gathering stays live.",
+    );
   });
 });

@@ -48,6 +48,9 @@ interface RemoteStore {
   /** Screens connected right now (for the phone remote, desktop presenters
    *  count too). */
   screens: number;
+  /** Of those, desktop presenters (the phone remote's Disconnect says the
+   *  screen keeps following one). */
+  presenters: number;
   /** This phone is reconnecting after a drop (the controls stay, marked as
    *  reconnecting). */
   reconnecting: boolean;
@@ -399,6 +402,7 @@ function connect() {
       // A desktop presenter shows the slides itself (and its Output window),
       // so the phone needs no screen link to control them.
       const showing = m.n + (m.presenters ?? 0);
+      useRemote.setState({ presenters: m.presenters ?? 0 });
       if (showing > 0) {
         // A screen joining a remote that had none: the connect rhythm.
         if (useRemote.getState().status !== "connected") hapticRhythm("connect");
@@ -494,6 +498,7 @@ function leaveRoom(goodbye: RemoteToRoom[] = []) {
   useRemote.setState({
     status: "idle",
     screens: 0,
+    presenters: 0,
     reconnecting: false,
     mode: null,
     online: false,
@@ -512,6 +517,7 @@ function enterRoom(mode: "remote" | "presenter", gatheringId: string, slug: stri
   useRemote.setState({
     status: mode === "remote" ? "connecting" : "idle",
     screens: 0,
+    presenters: 0,
     reconnecting: false,
     slug,
     gatheringId,
@@ -536,6 +542,7 @@ function enterRoom(mode: "remote" | "presenter", gatheringId: string, slug: stri
 export const useRemote = create<RemoteStore>((set, get) => ({
   status: "idle",
   screens: 0,
+  presenters: 0,
   reconnecting: false,
   slug: null,
   gatheringId: null,
