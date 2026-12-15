@@ -890,6 +890,7 @@ export function PhoneViewer({
               <NextUp
                 title={nextSet.title}
                 songKey={nextChords ? keyName(nextChords.key, nextChords.minor) : undefined}
+                capo={nextChords?.capo}
                 mutedClass={mutedClass}
               />
             )}
@@ -1623,13 +1624,16 @@ function LivePassage({
 
 /** Following: what comes after this set, in view as it ends, so the band can
  *  get ready. */
+/** What comes next, with the key and capo as this musician plays it. */
 function NextUp({
   title,
   songKey,
+  capo,
   mutedClass,
 }: {
   title: string;
   songKey?: string;
+  capo?: number;
   mutedClass: string;
 }) {
   return (
@@ -1639,6 +1643,7 @@ function NextUp({
         style={{ fontFamily: FONT_FAMILY_CSS.mono }}
       >
         Next{songKey && ` · Key ${songKey}`}
+        {songKey && !!capo && ` · Capo ${capo}`}
       </p>
       <p className="font-semibold">{title}</p>
     </div>

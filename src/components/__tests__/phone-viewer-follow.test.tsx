@@ -207,6 +207,20 @@ describe("PhoneViewer following the live slide", () => {
     expect(host.textContent).not.toContain("Next");
   });
 
+  it("says what comes next in the musician's own key and capo", async () => {
+    const sets = [passage, song];
+    follow(sets, { setId: "song", slideId: "v1" });
+    await pick("G", "A");
+    await pick("Capo", "2 · G shapes");
+    follow(sets, { setId: "ps", slideId: "j16" });
+    expect(host.textContent).toContain("Next · Key A · Capo 2Amazing Grace");
+    // Numbers read the same with or without a capo, so it isn't named.
+    act(() => tab("Amazing Grace").click());
+    act(() => tab("numbers").click());
+    act(() => tab("John 3:16-17").click());
+    expect(host.textContent).toContain("Next · Key AAmazing Grace");
+  });
+
   it("leaves someone looking at another set there until the next set goes live", () => {
     const sets = [song, passage, message];
     follow(sets, { setId: "song", slideId: "v1" });
