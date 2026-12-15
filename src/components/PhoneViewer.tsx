@@ -8,6 +8,7 @@ import {
   guessKey,
   keyChoices,
   keyName,
+  sameKey,
   stripChords,
   transposeLyrics,
   type SongChords,
@@ -566,22 +567,33 @@ export function PhoneViewer({
 
   // A musician on their own key or capo for this song: Reset puts it back on
   // the leader's, after asking. Placeholder copy and layout.
+  // In the leader's own view, Reset puts the song back on its own key with
+  // no capo, for everyone following.
   const activeOwn = activeSet ? chordOverrides[activeSet.id] : undefined;
+  const activeLead = activeSet ? leadOf(activeSet) : undefined;
   const canReset =
     following &&
-    !leadsBand &&
     !persistChords &&
-    (activeOwn?.key !== undefined || activeOwn?.capo !== undefined);
+    !!activeChordConfig &&
+    (leadsBand
+      ? activeLead?.key !== undefined || activeLead?.capo !== undefined
+      : activeOwn?.key !== undefined || activeOwn?.capo !== undefined);
   const [askReset, setAskReset] = useState(false);
-  const leaderChords = (() => {
-    if (!activeSet || !activeChordConfig) return "";
-    const lead = leadOf(activeSet);
-    const name = keyName(lead?.key ?? activeChordConfig.writtenKey, activeChordConfig.minor);
-    return lead?.capo ? `${name}, capo ${lead.capo}` : name;
+  const resetChords = (() => {
+    if (!activeChordConfig) return "";
+    const key = leadsBand ? undefined : activeLead?.key;
+    const capo = leadsBand ? 0 : (activeLead?.capo ?? 0);
+    const name = keyName(key ?? activeChordConfig.writtenKey, activeChordConfig.minor);
+    return capo ? `${name}, capo ${capo}` : `${name}, no capo`;
   })();
   const resetToLeader = () => {
     if (!activeSet) return;
     const id = activeSet.id;
+    if (onLeadChange) {
+      const { [id]: _dropped, ...rest } = leadBySet;
+      onLeadChange(rest);
+      return;
+    }
     setChordOverrides((prev) => {
       const { key: _key, capo: _capo, ...rest } = prev[id] ?? {};
       return { ...prev, [id]: rest };
@@ -814,6 +826,7 @@ export function PhoneViewer({
                     : "border-black/20 bg-white text-black"
                 }`}
               >
+                {/* The song's own key is marked, to find the way back to it. */}
                 {keyChoices(activeChordConfig.minor).map(({ key: k, name }) => (
                   <DropdownMenuItem
                     key={k}
@@ -825,7 +838,7 @@ export function PhoneViewer({
                         : "focus:bg-black/10 focus:text-black"
                     }`}
                   >
-                    {name}
+                    {sameKey(k, activeChordConfig.writtenKey) ? `${name} · song` : name}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>
@@ -907,10 +920,12 @@ export function PhoneViewer({
       <AlertDialog open={askReset} onOpenChange={setAskReset}>
         <AlertDialogContent className="gap-0 rounded-3xl p-8">
           <AlertDialogTitle className="text-2xl font-normal leading-tight">
-            Back to the leader's key?
+            {leadsBand ? "Back to the song's own key?" : "Back to the leader's key?"}
           </AlertDialogTitle>
           <AlertDialogDescription className="mt-4 text-base text-foreground">
-            {`This song goes back to the leader's ${leaderChords}.`}
+            {leadsBand
+              ? `This song goes back to its own ${resetChords}, for everyone following.`
+              : `This song goes back to the leader's ${resetChords}.`}
           </AlertDialogDescription>
           <div className="mt-8 flex gap-3">
             <button

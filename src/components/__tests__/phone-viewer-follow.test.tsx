@@ -448,7 +448,8 @@ describe("PhoneViewer following the live slide", () => {
     expect(tab("B")).toBeDefined();
     show(<PhoneViewer sets={[inKey("C")]} live={at} prefsScope="band" />);
     expect(tab("B")).toBeDefined();
-    await pick("B", "C");
+    // The menu marks the song's own key.
+    await pick("B", "C · song");
     show(<PhoneViewer sets={[inKey("D")]} live={at} prefsScope="band" />);
     expect(tab("D")).toBeDefined();
     await pick("Capo", "None");
@@ -533,8 +534,39 @@ describe("PhoneViewer following the live slide", () => {
       leader({ song: { key: "A", capo: 2 } });
       expect(tab("A")).toBeDefined();
       expect(capo()).toBe("2");
-      expect(tab("Reset")).toBeUndefined();
       expect(localStorage.getItem("phyto-band-songs-2")).toBeNull();
+    });
+
+    it("lets the leader Reset a song to its own key with no capo, after asking", async () => {
+      const onLeadChange = vi.fn();
+      const leader = (lead: Record<string, { key?: string; capo?: number }>) =>
+        follow([song], at, { onPick: () => {}, leadBySet: lead, onLeadChange });
+      leader({});
+      expect(tab("Reset")).toBeUndefined();
+      leader({ song: { key: "A", capo: 2 }, other: { key: "D" } });
+      act(() => tab("Reset").click());
+      const dialog = () => document.querySelector('[role="alertdialog"]');
+      expect(dialog()?.textContent).toContain("Back to the song's own key?");
+      expect(dialog()?.textContent).toContain("its own G, no capo, for everyone following");
+      const inDialog = (t: string) =>
+        [...dialog()!.querySelectorAll("button")].find((b) => b.textContent === t)!;
+      act(() => inDialog("Cancel").click());
+      expect(onLeadChange).not.toHaveBeenCalled();
+      act(() => tab("Reset").click());
+      act(() => inDialog("Reset").click());
+      // Only this song goes back; the others keep the leader's choice.
+      expect(onLeadChange).toHaveBeenLastCalledWith({ other: { key: "D" } });
+    });
+
+    it("marks the song's own key in the Key menu", async () => {
+      band({ song: { key: "A" } });
+      await act(async () => {
+        tab("A").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      const items = [...document.querySelectorAll('[role="menuitem"]')].map((m) => m.textContent);
+      expect(items).toContain("G · song");
+      expect(items).toContain("A");
+      expect(items.filter((t) => t?.endsWith("· song"))).toHaveLength(1);
     });
   });
 

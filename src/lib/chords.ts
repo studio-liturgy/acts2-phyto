@@ -122,6 +122,13 @@ export function keyChoices(minor?: boolean): { key: string; name: string }[] {
   return KEYS.map((key) => ({ key, name: keyName(key, minor) }));
 }
 
+/** Whether two key names are the same key, however each is spelled
+ *  (A# and Bb). */
+export function sameKey(a: string, b: string): boolean {
+  const pa = pitchOf(a);
+  return pa !== null && pa === pitchOf(b);
+}
+
 /** The diatonic chords of a song's key, in scale order from its tonic: a
  *  minor song starts on its relative minor (Am Bdim C Dm Em F G in A minor). */
 export function keyChords(key: string, minor?: boolean): string[] {
