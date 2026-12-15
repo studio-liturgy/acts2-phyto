@@ -242,6 +242,7 @@ function syncDeck() {
     // For the band's chord charts: each song in this gathering's order.
     arranged: useGatheringSections.getState().arranged[g.id] ?? {},
     hidden: useGatheringSections.getState().hidden[g.id] ?? {},
+    lead: useGatheringSections.getState().lead[g.id] ?? {},
   };
   const metaJson = JSON.stringify(meta);
   if (metaJson !== lastMeta) {

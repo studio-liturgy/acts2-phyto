@@ -9,7 +9,7 @@ vi.mock("@/lib/supabase", () => ({
 import { db } from "../db";
 import { useRemote } from "../remote-client";
 import { useVideoTime } from "../video-time";
-import { useLibrary, useLive } from "../store";
+import { useGatheringSections, useLibrary, useLive } from "../store";
 import { plainLive, type RemoteToRoom, type RoomToRemote } from "../remote-protocol";
 import type { Gathering, Set as PhytoSet } from "../types";
 
@@ -136,6 +136,18 @@ describe("the desktop presenter in the room", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(s.of("meta")).toHaveLength(1);
     expect(s.of("part").map((p) => p.id)).toEqual(["s1", "s2"]);
+  });
+
+  it("sends the leader's key and capo with the gathering, and again when they change", async () => {
+    useGatheringSections.getState().setLead("g1", { s1: { key: "A" } });
+    desktop();
+    const s = await letIn({ sets: {} }, { on: true, n: 0 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.of("meta").at(-1)?.meta.lead).toEqual({ s1: { key: "A" } });
+    useGatheringSections.getState().setLead("g1", { s1: { key: "A", capo: 2 } });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.of("meta").at(-1)?.meta.lead).toEqual({ s1: { key: "A", capo: 2 } });
+    useGatheringSections.getState().setLead("g1", {});
   });
 
   it("doesn't send a set another driver already did", async () => {

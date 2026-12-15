@@ -5,6 +5,7 @@ import { APP_NAME } from "@/lib/appConfig";
 import { toPhoneSet } from "@/lib/gathering-phone-sets";
 import { preloadImage, youtubePosterUrl } from "@/lib/media-preload";
 import { gatheringRun, runIndex } from "@/lib/remote-run";
+import { parseLeadBySet } from "@/lib/lead-chords";
 import { useRoomFeed } from "@/hooks/use-room-feed";
 import { useWakeLock } from "@/hooks/use-wake-lock";
 
@@ -13,8 +14,8 @@ import { useWakeLock } from "@/hooks/use-wake-lock";
 // remote, by hand or a foot pedal) or the desktop presenter. No sign in, like
 // the screen link it sits beside; it reads the same room, joined as a "band"
 // socket so it never counts as a screen, and only while the leader has the
-// band on. Each musician's key, chord letters or numbers, languages and text
-// size are their own.
+// band on. Each song starts on the leader's key and capo; each musician's own
+// key, capo, chord letters or numbers, languages and text size are theirs.
 
 export const Route = createFileRoute("/band/$slug")({
   head: () => ({
@@ -45,6 +46,7 @@ function Band() {
 
   // The page shows the live set; when the next slide opens the next set (a
   // song's last slide), its picture is fetched ahead, so it's there in time.
+  const leadBySet = useMemo(() => parseLeadBySet(meta?.lead), [meta?.lead]);
   const run = useMemo(
     () => gatheringRun(meta?.setIds ?? [], sets, meta?.arranged, meta?.hidden),
     [meta, sets],
@@ -89,6 +91,7 @@ function Band() {
         sets={phoneSets}
         hiddenBySet={meta.hidden}
         arrangementsBySet={meta.arranged}
+        leadBySet={leadBySet}
         live={live}
         prefsScope="band"
         video={{ cmd: live?.videoCmd, clock: videoClock }}

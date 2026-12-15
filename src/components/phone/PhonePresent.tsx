@@ -755,6 +755,7 @@ export function Deck({
       {lead && slug ? (
         <div className="flex h-full flex-col">
           <BandView
+            gatheringId={gatheringId}
             setIds={setIds}
             run={run}
             liveAt={liveAt}
@@ -769,6 +770,7 @@ export function Deck({
         </div>
       ) : (
         <Controls
+          gatheringId={gatheringId}
           setIds={setIds}
           run={run}
           liveAt={liveAt}
@@ -916,6 +918,7 @@ function SectionRow({
 
 // Exported for its tests (remote-controls.test.tsx).
 export function Controls({
+  gatheringId,
   setIds,
   run,
   liveAt,
@@ -924,6 +927,7 @@ export function Controls({
   hidden,
   slug,
 }: {
+  gatheringId: string;
   setIds: string[];
   run: RunPos[];
   liveAt: number;
@@ -1204,6 +1208,7 @@ export function Controls({
           ) : onBand && slug ? (
             <BandView
               key="band"
+              gatheringId={gatheringId}
               setIds={setIds}
               run={run}
               liveAt={liveAt}

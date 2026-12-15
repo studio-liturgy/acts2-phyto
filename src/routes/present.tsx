@@ -1432,6 +1432,7 @@ function Presenter() {
               ) : (
                 <BandViewFrame previewOnly={bandPreviewOnly}>
                   <BandView
+                    gatheringId={activeGathering?.id ?? ""}
                     setIds={activeGathering?.setIds ?? NO_BAND_IDS}
                     run={bandRun}
                     liveAt={bandLiveAt}

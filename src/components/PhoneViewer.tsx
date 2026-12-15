@@ -14,6 +14,13 @@ import {
 } from "@/lib/chords";
 import { groupSlides, hiddenSlideIndices, opensSection } from "@/lib/sections";
 import { arrangedEntries, effectiveArrangement } from "@/lib/arrangements";
+import { withLead, type LeadBySet } from "@/lib/lead-chords";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { renderInline } from "@/lib/inline-format";
 import { MAX_SHOWN_LANGS, shownLangs } from "@/lib/multiling";
 import { cjkSerifStack, isLangCode, langDef, serifBaseStack, type LangCode } from "@/lib/langs";
@@ -126,6 +133,8 @@ export function PhoneViewer({
   sets,
   hiddenBySet = {},
   arrangementsBySet = {},
+  leadBySet = NO_LEAD,
+  onLeadChange,
   embedded = false,
   showSettings = true,
   activeId,
@@ -173,6 +182,12 @@ export function PhoneViewer({
   /** Song arrangements (ordered section keys, repeats allowed), keyed by set
    *  id. A song with one plays in that order instead of the hiding above. */
   arrangementsBySet?: Record<string, string[]>;
+  /** The leader's key and capo per song (lib/lead-chords.ts): every song
+   *  starts on them. A viewer's own pick stays theirs until they Reset it. */
+  leadBySet?: LeadBySet;
+  /** The leader's own band views: the key and capo pickers set the leader's
+   *  key and capo for everyone (the whole map, changed), not this device's. */
+  onLeadChange?: (bySet: LeadBySet) => void;
   /** Rendered inside the presenter as a preview: fill the parent (not the whole
    *  screen) and don't touch document-level title/background. */
   embedded?: boolean;
@@ -229,12 +244,15 @@ export function PhoneViewer({
   // A viewer's own transpose/letters-numbers/capo choice, kept per set so
   // flipping between tabs and back doesn't lose it. Deliberately not persisted.
   // The band keeps them, per song, on the musician's device.
-  const rememberChoices = prefsScope === "band" && !onChordChange;
+  // The leader's own band views keep nothing here: their key and capo are the
+  // leader's, saved on the gathering.
+  const rememberChoices = prefsScope === "band" && !onChordChange && !onLeadChange;
   const [saved] = useState(() => (rememberChoices ? loadSongChoices() : {}));
   const [chordOverrides, setChordOverrides] = useState<Record<string, ChordOverride>>(() =>
     Object.fromEntries(
       Object.entries(saved).flatMap(([id, c]) =>
-        c.key || c.display || c.capo
+        // A capo of 0 counts: no capo, while the leader plays with one.
+        c.key !== undefined || c.display !== undefined || c.capo !== undefined
           ? [[id, { key: c.key, display: c.display, capo: c.capo }]]
           : [],
       ),
@@ -471,17 +489,22 @@ export function PhoneViewer({
   // always show what the set actually stores.
   const persistChords = !!onChordChange;
 
-  // A song's chord view: its own written key/display unless this viewer has
-  // transposed or switched it themselves this session.
+  // A song's chord view: the leader's key and capo for it (else the song's
+  // own key and no capo), unless this viewer has picked their own.
+  const leadsBand = !!onLeadChange;
+  const leadOf = (set: PhoneSet) => (persistChords ? undefined : leadBySet[set.id]);
   const chordConfigOf = (set: PhoneSet | null): ActiveChordConfig | null => {
     if (!set || !setHasChords(set)) return null;
     const writtenKey = setWrittenKey(set);
     const override = persistChords ? undefined : chordOverrides[set.id];
-    const key = override?.key ?? writtenKey;
+    // The leader's own view shows the leader's key and capo, nothing else.
+    const own = leadsBand ? undefined : override;
+    const lead = leadOf(set);
+    const key = own?.key ?? lead?.key ?? writtenKey;
     const display = override?.display ?? set.chords?.display ?? "letters";
-    // A capo is this viewer's own (never written back to the set), and only
-    // means anything for letters: numbers read the same with or without one.
-    const capo = persistChords || display !== "letters" ? 0 : (override?.capo ?? 0);
+    // A capo is never written back to the set, and only means anything for
+    // letters: numbers read the same with or without one.
+    const capo = persistChords || display !== "letters" ? 0 : (own?.capo ?? lead?.capo ?? 0);
     return {
       writtenKey,
       key,
@@ -508,13 +531,26 @@ export function PhoneViewer({
       onChordChange!(activeSet.id, { key, display });
       return;
     }
+    // The leader's own band view: the key and capo are the leader's.
+    if (onLeadChange && (patch.key !== undefined || patch.capo !== undefined)) {
+      onLeadChange(
+        withLead(
+          leadBySet,
+          activeSet.id,
+          patch.key !== undefined ? { key: patch.key } : { capo: patch.capo },
+          activeChordConfig.writtenKey,
+        ),
+      );
+      return;
+    }
     // Only what the musician changes is theirs; the rest keeps following the
-    // song (its key and letters/numbers as the leader edits them). Picking the
-    // song's own value again hands that choice back to the song.
+    // leader (the leader's key and capo, else the song's own as the leader
+    // edits it). Picking that value again hands the choice back.
+    const lead = leadOf(activeSet);
     const own: ChordOverride = {
-      key: activeChordConfig.writtenKey,
+      key: lead?.key ?? activeChordConfig.writtenKey,
       display: activeSet.chords?.display ?? "letters",
-      capo: 0,
+      capo: lead?.capo ?? 0,
     };
     setChordOverrides((prev) => {
       const next: ChordOverride = { ...prev[activeSet.id], ...patch };
@@ -522,6 +558,30 @@ export function PhoneViewer({
         if (f in patch && patch[f] === own[f]) delete next[f];
       }
       return { ...prev, [activeSet.id]: next };
+    });
+  };
+
+  // A musician on their own key or capo for this song: Reset puts it back on
+  // the leader's, after asking. Placeholder copy and layout.
+  const activeOwn = activeSet ? chordOverrides[activeSet.id] : undefined;
+  const canReset =
+    following &&
+    !leadsBand &&
+    !persistChords &&
+    (activeOwn?.key !== undefined || activeOwn?.capo !== undefined);
+  const [askReset, setAskReset] = useState(false);
+  const leaderChords = (() => {
+    if (!activeSet || !activeChordConfig) return "";
+    const lead = leadOf(activeSet);
+    const name = keyName(lead?.key ?? activeChordConfig.writtenKey, activeChordConfig.minor);
+    return lead?.capo ? `${name}, capo ${lead.capo}` : name;
+  })();
+  const resetToLeader = () => {
+    if (!activeSet) return;
+    const id = activeSet.id;
+    setChordOverrides((prev) => {
+      const { key: _key, capo: _capo, ...rest } = prev[id] ?? {};
+      return { ...prev, [id]: rest };
     });
   };
 
@@ -822,8 +882,51 @@ export function PhoneViewer({
               )}
             </div>
           )}
+          {canReset && (
+            <button
+              type="button"
+              onClick={() => setAskReset(true)}
+              style={{ fontFamily: "'Space Mono', monospace" }}
+              className={`pill h-7 border px-3 text-xs uppercase tracking-wider transition ${
+                prefs.isDark
+                  ? "border-white text-white hover:bg-white/10"
+                  : "border-black text-black hover:bg-black/10"
+              }`}
+            >
+              Reset
+            </button>
+          )}
         </div>
       )}
+      <AlertDialog open={askReset} onOpenChange={setAskReset}>
+        <AlertDialogContent className="gap-0 rounded-3xl p-8">
+          <AlertDialogTitle className="text-2xl font-normal leading-tight">
+            Back to the leader's key?
+          </AlertDialogTitle>
+          <AlertDialogDescription className="mt-4 text-base text-foreground">
+            {`This song goes back to the leader's ${leaderChords}.`}
+          </AlertDialogDescription>
+          <div className="mt-8 flex gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setAskReset(false);
+                resetToLeader();
+              }}
+              className="mono uppercase flex-1 rounded-full bg-foreground py-2 text-sm text-background"
+            >
+              Reset
+            </button>
+            <button
+              type="button"
+              onClick={() => setAskReset(false)}
+              className="mono uppercase flex-1 rounded-full border border-foreground py-2 text-sm"
+            >
+              Cancel
+            </button>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Set content */}
       {/* The swipe between sets works on the whole area, not only where the
@@ -1098,6 +1201,8 @@ type ChordViewConfig = { writtenKey: string; key: string; display: "letters" | "
 /** The chord view the viewer works with: the minor flag, this viewer's capo
  *  and the key its chords are drawn in. */
 type ActiveChordConfig = ChordViewConfig & { minor: boolean; capo: number; shapeKey: string };
+
+const NO_LEAD: LeadBySet = {};
 
 /** A viewer's own chord choices for one song (see chordOverrides). */
 type ChordOverride = { key?: string; display?: "letters" | "numbers"; capo?: number };

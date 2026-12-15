@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShareGatheringDialog } from "../ShareGatheringDialog";
 import { BandView, BandViewFrame } from "../BandView";
 import { gatheringRun, runIndex, stepRun } from "@/lib/remote-run";
-import { useLibrary, useLive } from "@/lib/store";
+import { useGatheringSections, useLibrary, useLive } from "@/lib/store";
 import type { Set as PhytoSet } from "@/lib/types";
 
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => () => {} }));
@@ -137,6 +137,7 @@ describe("the presenter's Band view", () => {
       root.render(
         <BandViewFrame previewOnly={previewOnly}>
           <BandView
+            gatheringId="g1"
             setIds={["s"]}
             run={run}
             liveAt={at}
@@ -162,6 +163,29 @@ describe("the presenter's Band view", () => {
     expect(inner).not.toBeNull();
     expect(inner!.querySelector('[aria-label="Next slide"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="band-preview-cover"]')).not.toBeNull();
+  });
+
+  it("its key and capo are the leader's: kept for the gathering and saved", async () => {
+    const push = vi.fn(async () => {});
+    const original = useLibrary.getState().pushLeadChords;
+    useLibrary.setState({ pushLeadChords: push });
+    useLive.getState().go("s", "s1");
+    show(false);
+    const key = [...host.querySelectorAll<HTMLElement>("button")].find(
+      (b) => b.textContent === "G",
+    )!;
+    await act(async () => {
+      key.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    const a = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (m) => m.textContent === "A",
+    )!;
+    await act(async () => a.click());
+    expect(useGatheringSections.getState().lead.g1).toEqual({ s: { key: "A" } });
+    expect(push).toHaveBeenCalledWith("g1", { s: { key: "A" } });
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "A")).toBe(true);
+    useGatheringSections.getState().setLead("g1", {});
+    useLibrary.setState({ pushLeadChords: original });
   });
 
   it("while the band is on: no cover, and it drives the slides", () => {

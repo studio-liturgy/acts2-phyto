@@ -9,7 +9,8 @@ import { useRemote } from "@/lib/remote-client";
 import { bandLinkUrl } from "@/lib/remote-protocol";
 import type { RunPos } from "@/lib/remote-run";
 import { toPhoneSet } from "@/lib/gathering-phone-sets";
-import { isVideoPlaying, useLibrary, useLive } from "@/lib/store";
+import { isVideoPlaying, useGatheringSections, useLibrary, useLive } from "@/lib/store";
+import type { LeadBySet } from "@/lib/lead-chords";
 import { useVideoClock, useVideoTime } from "@/lib/video-time";
 
 /**
@@ -23,9 +24,15 @@ import { useVideoClock, useVideoTime } from "@/lib/video-time";
  * The desktop presenter shows it too (its Band view), in a phone-sized
  * frame; there the Output window has the sound.
  *
+ * Its key and capo pickers are the leader's: every band phone starts each
+ * song on them (lib/lead-chords.ts).
+ *
  * Placeholder: the look of the controls is still to come.
  */
+const NO_LEAD: LeadBySet = {};
+
 export function BandView({
+  gatheringId,
   setIds,
   run,
   liveAt,
@@ -38,6 +45,7 @@ export function BandView({
   onBrowseSet,
   lead = false,
 }: {
+  gatheringId: string;
   setIds: string[];
   run: RunPos[];
   liveAt: number;
@@ -67,6 +75,12 @@ export function BandView({
     () => (setId && slideId ? { setId, slideId, slideOcc } : null),
     [setId, slideId, slideOcc],
   );
+  const leadBySet = useGatheringSections((s) => s.lead[gatheringId] ?? NO_LEAD);
+  const setLead = (bySet: LeadBySet) => {
+    if (!gatheringId) return;
+    useGatheringSections.getState().setLead(gatheringId, bySet);
+    void useLibrary.getState().pushLeadChords(gatheringId, bySet);
+  };
   const qrUrl = typeof window !== "undefined" ? bandLinkUrl(window.location.origin, slug) : "";
   // The slide tapped: in the live set's place when the set sits there twice.
   const pick = (pickedSet: string, pickedSlide: string, occ: number) => {
@@ -103,6 +117,8 @@ export function BandView({
               : { cmd: live.videoCmd, clock }
           }
           onPick={pick}
+          leadBySet={leadBySet}
+          onLeadChange={setLead}
           onActiveChange={onBrowseSet}
           qrUrl={qrUrl}
         />

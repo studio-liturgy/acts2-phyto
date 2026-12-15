@@ -429,6 +429,89 @@ describe("PhoneViewer following the live slide", () => {
     expect(localStorage.getItem("phyto-band-songs-2")).toBe("{}");
   });
 
+  describe("the leader's key and capo", () => {
+    const at = { setId: "song", slideId: "v1" };
+    const band = (lead: Record<string, { key?: string; capo?: number }>) =>
+      show(<PhoneViewer sets={[song]} live={at} prefsScope="band" leadBySet={lead} />);
+    const capo = () => host.querySelector('button[aria-label="Capo"]')?.textContent;
+    const saved = () => JSON.parse(localStorage.getItem("phyto-band-songs-2") ?? "{}");
+
+    it("starts each song on them, and follows them as the leader changes them", () => {
+      band({ song: { key: "A", capo: 2 } });
+      expect(tab("A")).toBeDefined();
+      expect(capo()).toBe("2");
+      // A with a capo on 2: G shapes, so the G chord reads G.
+      expect(live()).toMatch(/^G/);
+      band({ song: { key: "C" } });
+      expect(tab("C")).toBeDefined();
+      expect(capo()).toBe("None");
+      expect(tab("Reset")).toBeUndefined();
+    });
+
+    it("keeps a musician's own key and capo, until they Reset after asking", async () => {
+      band({ song: { key: "A", capo: 2 } });
+      await pick("A", "B");
+      await pick("Capo", "None");
+      expect(saved().song).toMatchObject({ key: "B", capo: 0 });
+      band({ song: { key: "C", capo: 3 } });
+      expect(tab("B")).toBeDefined();
+      expect(capo()).toBe("None");
+      // Reset asks first; Cancel leaves it.
+      act(() => tab("Reset").click());
+      const dialog = () => document.querySelector('[role="alertdialog"]');
+      expect(dialog()?.textContent).toContain("the leader's C, capo 3");
+      const inDialog = (t: string) =>
+        [...dialog()!.querySelectorAll("button")].find((b) => b.textContent === t)!;
+      act(() => inDialog("Cancel").click());
+      expect(tab("B")).toBeDefined();
+      act(() => tab("Reset").click());
+      act(() => inDialog("Reset").click());
+      expect(tab("C")).toBeDefined();
+      expect(capo()).toBe("3");
+      expect(tab("Reset")).toBeUndefined();
+      expect(saved().song).toBeUndefined();
+    });
+
+    it("brings back a musician's no-capo after a reload, while the leader plays with one", async () => {
+      band({ song: { capo: 2 } });
+      await pick("Capo", "None");
+      reload(
+        <PhoneViewer sets={[song]} live={at} prefsScope="band" leadBySet={{ song: { capo: 2 } }} />,
+      );
+      expect(capo()).toBe("None");
+    });
+
+    it("says what comes next on the leader's key and capo", () => {
+      show(
+        <PhoneViewer
+          sets={[passage, song]}
+          live={{ setId: "ps", slideId: "j16" }}
+          prefsScope="band"
+          leadBySet={{ song: { key: "D", capo: 2 } }}
+        />,
+      );
+      expect(host.textContent).toContain("Next · Key D · Capo 2Amazing Grace");
+    });
+
+    it("in the leader's own band view, sets them for everyone and keeps nothing here", async () => {
+      const onLeadChange = vi.fn();
+      const leader = (lead: Record<string, { key?: string; capo?: number }>) =>
+        follow([song], at, { onPick: () => {}, leadBySet: lead, onLeadChange });
+      leader({ song: { capo: 2 } });
+      await pick("G", "A");
+      expect(onLeadChange).toHaveBeenLastCalledWith({ song: { key: "A", capo: 2 } });
+      // Still the leader's (the parent hasn't changed it yet), not a pick of its own.
+      expect(tab("G")).toBeDefined();
+      await pick("Capo", "None");
+      expect(onLeadChange).toHaveBeenLastCalledWith({});
+      leader({ song: { key: "A", capo: 2 } });
+      expect(tab("A")).toBeDefined();
+      expect(capo()).toBe("2");
+      expect(tab("Reset")).toBeUndefined();
+      expect(localStorage.getItem("phyto-band-songs-2")).toBeNull();
+    });
+  });
+
   it("brings back a musician's languages, and lets go of ones the song lost", () => {
     follow([multilang], { setId: "ml", slideId: "m1" });
     act(() => host.querySelector<HTMLElement>('button[aria-pressed="false"]')!.click());

@@ -13,6 +13,7 @@
  */
 
 import type { SongChords } from "@/lib/chords";
+import { parseLeadBySet, type LeadBySet } from "@/lib/lead-chords";
 
 export interface ShareSlide {
   id?: string;
@@ -64,6 +65,9 @@ export interface ShareGathering {
   /** Song arrangements (set id → ordered section keys). Empty unless the
    *  gathering's workspace has Arrangements on. */
   arrangements: Record<string, string[]>;
+  /** The leader's key and capo per song (lib/lead-chords.ts). Empty until the
+   *  database returns it (2026-12-11-lead-chords.sql). */
+  lead_chords: LeadBySet;
 }
 
 /** What a /g/<token> lookup resolved to:
@@ -127,6 +131,7 @@ export function parseShareView(raw: unknown): ShareResolution {
       live_started_at: toEpochMs(g.live_started_at),
       hidden_sections: hidden,
       arrangements,
+      lead_chords: parseLeadBySet(g.lead_chords),
     },
     sets,
   };

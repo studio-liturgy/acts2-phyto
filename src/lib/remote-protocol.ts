@@ -13,6 +13,7 @@
 // change on to the others. The room also holds the band switch: while it's
 // off, band sockets (/band/<slug>) are refused.
 
+import type { LeadBySet } from "./lead-chords";
 import type { Background, LiveState, Set as PhytoSet, SetTemplate } from "./types";
 
 /** Everything about the gathering that isn't a set: what the screen draws with. */
@@ -29,6 +30,9 @@ export interface RemoteMeta {
   arranged?: Record<string, string[]>;
   /** Sections hidden in this gathering, by set id (see `arranged`). */
   hidden?: Record<string, string[]>;
+  /** The leader's key and capo per song, by set id (lib/lead-chords.ts): every
+   *  band phone starts each song on them. */
+  lead?: LeadBySet;
 }
 
 /** The live state a screen needs (the presenter's live snapshot). */

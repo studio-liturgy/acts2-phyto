@@ -16,6 +16,7 @@ import {
 } from "@/lib/share-view";
 import { nextPollDelay } from "@/lib/share-poll";
 import { useLibrary } from "@/lib/store";
+import type { LeadBySet } from "@/lib/lead-chords";
 import { useIsSignedIn, useUserEmail } from "@/lib/authStore";
 import { NO_GATHERINGS, ownLiveGathering, PHONE_UI } from "@/lib/phone-layout";
 
@@ -88,6 +89,7 @@ function GatheringViewer() {
   const [sets, setSets] = useState<ShareSetRow[]>([]);
   const [hiddenBySet, setHiddenBySet] = useState<Record<string, string[]>>({});
   const [arrangementsBySet, setArrangementsBySet] = useState<Record<string, string[]>>({});
+  const [leadBySet, setLeadBySet] = useState<LeadBySet>({});
   const prevLiveRef = useRef<boolean | null>(null);
   const stoppedRef = useRef(false);
 
@@ -186,6 +188,7 @@ function GatheringViewer() {
         setSets(res.sets);
         setHiddenBySet(g.hidden_sections);
         setArrangementsBySet(g.arrangements);
+        setLeadBySet(g.lead_chords);
         setStatus("live");
       } else {
         setStatus("not-live");
@@ -246,6 +249,7 @@ function GatheringViewer() {
         sets={sets.map(toPhoneSet)}
         hiddenBySet={hiddenBySet}
         arrangementsBySet={arrangementsBySet}
+        leadBySet={leadBySet}
         menuExtra={PHONE_UI ? <LinkAccountMenu ownId={ownId} /> : undefined}
       />
     </>

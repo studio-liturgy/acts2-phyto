@@ -22,6 +22,7 @@ describe("parseShareView", () => {
         live_started_at: LIVE_AT,
         hidden_sections: { s2: ["bridge"] },
         arrangements: { s2: ["Chorus#0", "Chorus#0"] },
+        lead_chords: { s2: { key: "D", capo: 2 }, s1: { key: "nope" } },
       },
       sets: [
         {
@@ -48,6 +49,7 @@ describe("parseShareView", () => {
         live_started_at: new Date(LIVE_AT).getTime(),
         hidden_sections: { s2: ["bridge"] },
         arrangements: { s2: ["Chorus#0", "Chorus#0"] },
+        lead_chords: { s2: { key: "D", capo: 2 } },
       },
       sets: [
         { id: "s2", title: "Song", type: "song", content: { slides: [{ kind: "lyrics" }] } },
@@ -84,6 +86,7 @@ describe("parseShareView", () => {
         live_started_at: null,
         hidden_sections: {},
         arrangements: {},
+        lead_chords: {},
       },
       sets: [{ id: "a", title: "A", type: "song", content: { slides: [] } }],
     });

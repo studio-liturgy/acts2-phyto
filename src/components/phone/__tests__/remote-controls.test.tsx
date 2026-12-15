@@ -88,6 +88,7 @@ const show = (
   act(() =>
     root.render(
       <Controls
+        gatheringId="g1"
         setIds={["a", "b"]}
         run={run}
         liveAt={liveAt}
