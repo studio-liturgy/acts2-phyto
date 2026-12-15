@@ -136,7 +136,8 @@ export function phoneSetHasChords(set: PhoneSet): boolean {
 }
 
 /** A musician's own choices for one song on the band link, kept on their
- *  device so a reload (or next week's gathering) brings them back. */
+ *  device so a reload (or next week's gathering) brings them back. Each is
+ *  kept only once the musician has changed it: the rest follow the song. */
 export interface SongChoice {
   key?: string;
   display?: "letters" | "numbers";
@@ -147,12 +148,16 @@ export interface SongChoice {
   at: number;
 }
 
-const SONG_CHOICES_KEY = "phyto-band-songs";
+const SONG_CHOICES_KEY = "phyto-band-songs-2";
+/** The first copy kept the key and letters/numbers whenever anything changed,
+ *  which pinned songs to an old key; it's dropped rather than trusted. */
+const OLD_SONG_CHOICES_KEY = "phyto-band-songs";
 /** Songs remembered; past this, the longest unchanged are forgotten. */
 export const SONG_CHOICES_MAX = 300;
 
 export function loadSongChoices(): Record<string, SongChoice> {
   try {
+    localStorage.removeItem(OLD_SONG_CHOICES_KEY);
     const raw = JSON.parse(localStorage.getItem(SONG_CHOICES_KEY) ?? "{}");
     return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   } catch {
@@ -162,7 +167,8 @@ export function loadSongChoices(): Record<string, SongChoice> {
 
 /**
  * Keep these songs' choices: a song whose choices changed is stamped now, the
- * rest keep their time, and songs not given here stay as they were.
+ * rest keep their time, a song given with no choices left is forgotten, and
+ * songs not given here stay as they were.
  */
 export function saveSongChoices(
   choices: Record<string, Omit<SongChoice, "at">>,
@@ -170,7 +176,15 @@ export function saveSongChoices(
 ): void {
   const all = loadSongChoices();
   const same = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
-  for (const [id, c] of Object.entries(choices)) {
+  for (const [id, given] of Object.entries(choices)) {
+    const c = Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined)) as Omit<
+      SongChoice,
+      "at"
+    >;
+    if (!Object.keys(c).length) {
+      delete all[id];
+      continue;
+    }
     const { at, ...was } = all[id] ?? { at: 0 };
     all[id] = same(was, c) ? { ...c, at } : { ...c, at: now };
   }

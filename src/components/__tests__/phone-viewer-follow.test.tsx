@@ -319,6 +319,35 @@ describe("PhoneViewer following the live slide", () => {
     expect(host.textContent).toContain("1");
   });
 
+  it("keeps only what the musician changed, so the leader's key still reaches them", async () => {
+    const at = { setId: "song", slideId: "c" };
+    const inKey = (key: string) => ({ ...song, chords: { ...song.chords!, key } });
+    follow([song], at);
+    await pick("Capo", "2 · F shapes");
+    act(() => tab("numbers").click());
+    act(() => tab("letters").click());
+    expect(JSON.parse(localStorage.getItem("phyto-band-songs-2")!)).toEqual({
+      song: { capo: 2, at: expect.any(Number) },
+    });
+    // The leader moves the song from G to A: the key and chords follow, and
+    // the capo stays the musician's (A with a capo on 2: G shapes, D reads C).
+    reload(<PhoneViewer sets={[inKey("A")]} live={at} prefsScope="band" />);
+    expect(tab("A")).toBeDefined();
+    expect(host.querySelector('button[aria-label="Capo"]')?.textContent).toBe("2");
+    expect(live()).toMatch(/^C/);
+    // A key the musician picks is theirs, and picking the song's own again
+    // hands it back, so the next change from the leader reaches them.
+    await pick("A", "B");
+    expect(tab("B")).toBeDefined();
+    show(<PhoneViewer sets={[inKey("C")]} live={at} prefsScope="band" />);
+    expect(tab("B")).toBeDefined();
+    await pick("B", "C");
+    show(<PhoneViewer sets={[inKey("D")]} live={at} prefsScope="band" />);
+    expect(tab("D")).toBeDefined();
+    await pick("Capo", "None");
+    expect(localStorage.getItem("phyto-band-songs-2")).toBe("{}");
+  });
+
   it("brings back a musician's languages, and lets go of ones the song lost", () => {
     follow([multilang], { setId: "ml", slideId: "m1" });
     act(() => host.querySelector<HTMLElement>('button[aria-pressed="false"]')!.click());
@@ -328,7 +357,7 @@ describe("PhoneViewer following the live slide", () => {
     expect(live()).toContain("Señor");
     expect(live()).toContain("Oh Lord");
     // The leader took Spanish out and the musician had only chosen it.
-    localStorage.setItem("phyto-band-songs", JSON.stringify({ ml: { langs: ["es"], at: 1 } }));
+    localStorage.setItem("phyto-band-songs-2", JSON.stringify({ ml: { langs: ["es"], at: 1 } }));
     const english = { ...multilang, langs: ["en"] };
     reload(
       <PhoneViewer sets={[english]} live={{ setId: "ml", slideId: "m1" }} prefsScope="band" />,
@@ -346,7 +375,7 @@ describe("PhoneViewer following the live slide", () => {
     show(link);
     await pick("G", "A");
     expect(tab("A")).toBeDefined();
-    expect(localStorage.getItem("phyto-band-songs")).toBeNull();
+    expect(localStorage.getItem("phyto-band-songs-2")).toBeNull();
     reload(link);
     expect(tab("G")).toBeDefined();
     expect(tab("A")).toBeUndefined();

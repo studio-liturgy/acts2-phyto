@@ -228,7 +228,9 @@ export function PhoneViewer({
   const [chordOverrides, setChordOverrides] = useState<Record<string, ChordOverride>>(() =>
     Object.fromEntries(
       Object.entries(saved).flatMap(([id, c]) =>
-        c.key && c.display ? [[id, { key: c.key, display: c.display, capo: c.capo }]] : [],
+        c.key || c.display || c.capo
+          ? [[id, { key: c.key, display: c.display, capo: c.capo }]]
+          : [],
       ),
     ),
   );
@@ -491,15 +493,21 @@ export function PhoneViewer({
       onChordChange!(activeSet.id, { key, display });
       return;
     }
-    setChordOverrides((prev) => ({
-      ...prev,
-      [activeSet.id]: {
-        key: activeChordConfig.key,
-        display: activeChordConfig.display,
-        capo: prev[activeSet.id]?.capo,
-        ...patch,
-      },
-    }));
+    // Only what the musician changes is theirs; the rest keeps following the
+    // song (its key and letters/numbers as the leader edits them). Picking the
+    // song's own value again hands that choice back to the song.
+    const own: ChordOverride = {
+      key: activeChordConfig.writtenKey,
+      display: activeSet.chords?.display ?? "letters",
+      capo: 0,
+    };
+    setChordOverrides((prev) => {
+      const next: ChordOverride = { ...prev[activeSet.id], ...patch };
+      for (const f of ["key", "display", "capo"] as const) {
+        if (f in patch && patch[f] === own[f]) delete next[f];
+      }
+      return { ...prev, [activeSet.id]: next };
+    });
   };
 
   const themeClasses = prefs.isDark ? "bg-black text-white" : "bg-white text-black";
@@ -1066,7 +1074,7 @@ type ChordViewConfig = { writtenKey: string; key: string; display: "letters" | "
 type ActiveChordConfig = ChordViewConfig & { minor: boolean; capo: number; shapeKey: string };
 
 /** A viewer's own chord choices for one song (see chordOverrides). */
-type ChordOverride = { key: string; display: "letters" | "numbers"; capo?: number };
+type ChordOverride = { key?: string; display?: "letters" | "numbers"; capo?: number };
 
 /** The capo frets offered: none, then 1 to 11. */
 const CAPO_FRETS = Array.from({ length: 12 }, (_, i) => i);

@@ -94,8 +94,21 @@ describe("a musician's saved song choices", () => {
     expect(kept.new.key).toBe("D");
   });
 
+  it("keeps only the choices given, and forgets a song with none left", () => {
+    saveSongChoices({ a: { key: undefined, display: undefined, capo: 2 } }, 100);
+    expect(loadSongChoices()).toEqual({ a: { capo: 2, at: 100 } });
+    saveSongChoices({ a: { capo: undefined }, b: { key: "D" } }, 200);
+    expect(loadSongChoices()).toEqual({ b: { key: "D", at: 200 } });
+  });
+
+  it("drops the first copy, which kept a key the musician never chose", () => {
+    localStorage.setItem("phyto-band-songs", JSON.stringify({ a: { key: "G", at: 1 } }));
+    expect(loadSongChoices()).toEqual({});
+    expect(localStorage.getItem("phyto-band-songs")).toBeNull();
+  });
+
   it("starts empty when the saved copy is unreadable", () => {
-    localStorage.setItem("phyto-band-songs", "not json");
+    localStorage.setItem("phyto-band-songs-2", "not json");
     expect(loadSongChoices()).toEqual({});
   });
 });
