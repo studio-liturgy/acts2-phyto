@@ -504,8 +504,10 @@ export function PhoneViewer({
     const display = override?.display ?? set.chords?.display ?? "letters";
     // A capo is never written back to the set, and only means anything for
     // letters: numbers read the same with or without one.
-    const capo = persistChords || display !== "letters" ? 0 : (own?.capo ?? lead?.capo ?? 0);
+    const capoChoice = persistChords ? 0 : (own?.capo ?? lead?.capo ?? 0);
+    const capo = display !== "letters" ? 0 : capoChoice;
     return {
+      capoChoice,
       writtenKey,
       key,
       display,
@@ -523,6 +525,7 @@ export function PhoneViewer({
   // hamburger and the presenter's settings panel both drive prefs.showChords,
   // except the leader's own phone preview, which always shows them.
   const showChords = alwaysShowChords || prefs.showChords;
+  const chordPillsOff = activeChordConfig?.display !== "letters";
 
   const setActiveChordOverride = (patch: Partial<ChordOverride>) => {
     if (!activeSet || !activeChordConfig) return;
@@ -776,112 +779,115 @@ export function PhoneViewer({
             })}
           </div>
 
-          {/* Key only means anything for letters — numbers are key-agnostic. */}
-          {activeChordConfig.display === "letters" && (
-            <div className="flex items-center gap-2">
-              <span
-                className={`text-[10px] uppercase tracking-wider ${mutedClass}`}
-                style={{ fontFamily: "'Space Mono', monospace" }}
-              >
-                Key
-              </span>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    style={{ fontFamily: "'Space Mono', monospace" }}
-                    className={`pill flex h-7 items-center gap-1.5 border pl-3 pr-2.5 text-xs tracking-wider transition ${
-                      prefs.isDark
-                        ? "border-white text-white hover:bg-white/10"
-                        : "border-black text-black hover:bg-black/10"
-                    }`}
-                  >
-                    {keyName(activeChordConfig.key, activeChordConfig.minor)}
-                    <ChevronDown className="h-3 w-3 shrink-0" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="end"
-                  className={`min-w-0 ${
+          {/* Numbers read the same in any key and with any capo: the Key and
+              Capo pills stay, dimmed, so a musician still sees the key the
+              band is in. Placeholder look. */}
+          <div
+            className={`flex items-center gap-2 ${chordPillsOff ? "opacity-40" : ""}`}
+            title={chordPillsOff ? "Numbers read the same in any key" : undefined}
+          >
+            <span
+              className={`text-[10px] uppercase tracking-wider ${mutedClass}`}
+              style={{ fontFamily: "'Space Mono', monospace" }}
+            >
+              Key
+            </span>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild disabled={chordPillsOff}>
+                <button
+                  style={{ fontFamily: "'Space Mono', monospace" }}
+                  className={`pill flex h-7 items-center gap-1.5 border pl-3 pr-2.5 text-xs tracking-wider transition disabled:cursor-not-allowed ${
                     prefs.isDark
-                      ? "border-white/20 bg-black text-white"
-                      : "border-black/20 bg-white text-black"
+                      ? "border-white text-white enabled:hover:bg-white/10"
+                      : "border-black text-black enabled:hover:bg-black/10"
                   }`}
                 >
-                  {keyChoices(activeChordConfig.minor).map(({ key: k, name }) => (
-                    <DropdownMenuItem
-                      key={k}
-                      onClick={() => setActiveChordOverride({ key: k })}
-                      style={{ fontFamily: "'Space Mono', monospace" }}
-                      className={`text-xs tracking-wider ${
-                        prefs.isDark
-                          ? "focus:bg-white/10 focus:text-white"
-                          : "focus:bg-black/10 focus:text-black"
-                      }`}
-                    >
-                      {name}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-              {/* A guitarist's capo: the chords show as the shapes played at
+                  {keyName(activeChordConfig.key, activeChordConfig.minor)}
+                  <ChevronDown className="h-3 w-3 shrink-0" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                className={`min-w-0 ${
+                  prefs.isDark
+                    ? "border-white/20 bg-black text-white"
+                    : "border-black/20 bg-white text-black"
+                }`}
+              >
+                {keyChoices(activeChordConfig.minor).map(({ key: k, name }) => (
+                  <DropdownMenuItem
+                    key={k}
+                    onClick={() => setActiveChordOverride({ key: k })}
+                    style={{ fontFamily: "'Space Mono', monospace" }}
+                    className={`text-xs tracking-wider ${
+                      prefs.isDark
+                        ? "focus:bg-white/10 focus:text-white"
+                        : "focus:bg-black/10 focus:text-black"
+                    }`}
+                  >
+                    {name}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {/* A guitarist's capo: the chords show as the shapes played at
                   that fret, while the key above stays what the band hears.
                   Placeholder copy and layout. */}
-              {!persistChords && (
-                <>
-                  <span
-                    className={`text-[10px] uppercase tracking-wider ${mutedClass}`}
-                    style={{ fontFamily: "'Space Mono', monospace" }}
-                  >
-                    Capo
-                  </span>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        aria-label="Capo"
-                        style={{ fontFamily: "'Space Mono', monospace" }}
-                        className={`pill flex h-7 items-center gap-1.5 border pl-3 pr-2.5 text-xs tracking-wider transition ${
-                          prefs.isDark
-                            ? "border-white text-white hover:bg-white/10"
-                            : "border-black text-black hover:bg-black/10"
-                        }`}
-                      >
-                        {activeChordConfig.capo || "None"}
-                        <ChevronDown className="h-3 w-3 shrink-0" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent
-                      align="end"
-                      className={`max-h-[60vh] min-w-0 overflow-y-auto ${
+            {!persistChords && (
+              <>
+                <span
+                  className={`text-[10px] uppercase tracking-wider ${mutedClass}`}
+                  style={{ fontFamily: "'Space Mono', monospace" }}
+                >
+                  Capo
+                </span>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild disabled={chordPillsOff}>
+                    <button
+                      aria-label="Capo"
+                      style={{ fontFamily: "'Space Mono', monospace" }}
+                      className={`pill flex h-7 items-center gap-1.5 border pl-3 pr-2.5 text-xs tracking-wider transition disabled:cursor-not-allowed ${
                         prefs.isDark
-                          ? "border-white/20 bg-black text-white"
-                          : "border-black/20 bg-white text-black"
+                          ? "border-white text-white enabled:hover:bg-white/10"
+                          : "border-black text-black enabled:hover:bg-black/10"
                       }`}
                     >
-                      {CAPO_FRETS.map((fret) => (
-                        <DropdownMenuItem
-                          key={fret}
-                          onClick={() => setActiveChordOverride({ capo: fret })}
-                          style={{ fontFamily: "'Space Mono', monospace" }}
-                          className={`text-xs tracking-wider ${
-                            prefs.isDark
-                              ? "focus:bg-white/10 focus:text-white"
-                              : "focus:bg-black/10 focus:text-black"
-                          }`}
-                        >
-                          {fret === 0
-                            ? "None"
-                            : `${fret} · ${keyName(
-                                capoShapeKey(activeChordConfig.key, fret),
-                                activeChordConfig.minor,
-                              )} shapes`}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </>
-              )}
-            </div>
-          )}
+                      {activeChordConfig.capoChoice || "None"}
+                      <ChevronDown className="h-3 w-3 shrink-0" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="end"
+                    className={`max-h-[60vh] min-w-0 overflow-y-auto ${
+                      prefs.isDark
+                        ? "border-white/20 bg-black text-white"
+                        : "border-black/20 bg-white text-black"
+                    }`}
+                  >
+                    {CAPO_FRETS.map((fret) => (
+                      <DropdownMenuItem
+                        key={fret}
+                        onClick={() => setActiveChordOverride({ capo: fret })}
+                        style={{ fontFamily: "'Space Mono', monospace" }}
+                        className={`text-xs tracking-wider ${
+                          prefs.isDark
+                            ? "focus:bg-white/10 focus:text-white"
+                            : "focus:bg-black/10 focus:text-black"
+                        }`}
+                      >
+                        {fret === 0
+                          ? "None"
+                          : `${fret} · ${keyName(
+                              capoShapeKey(activeChordConfig.key, fret),
+                              activeChordConfig.minor,
+                            )} shapes`}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </>
+            )}
+          </div>
           {canReset && (
             <button
               type="button"
@@ -1200,7 +1206,14 @@ type ChordViewConfig = { writtenKey: string; key: string; display: "letters" | "
 
 /** The chord view the viewer works with: the minor flag, this viewer's capo
  *  and the key its chords are drawn in. */
-type ActiveChordConfig = ChordViewConfig & { minor: boolean; capo: number; shapeKey: string };
+type ActiveChordConfig = ChordViewConfig & {
+  minor: boolean;
+  capo: number;
+  shapeKey: string;
+  /** The capo chosen (own, else the leader's), shown even while numbers
+   *  ignore it. */
+  capoChoice: number;
+};
 
 const NO_LEAD: LeadBySet = {};
 

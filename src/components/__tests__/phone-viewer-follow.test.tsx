@@ -396,8 +396,34 @@ describe("PhoneViewer following the live slide", () => {
     // A in G shapes: the G chord reads G again.
     expect(live()).toMatch(/^G/);
     act(() => tab("Other Song").click());
-    expect(host.querySelector('button[aria-label="Capo"]')).toBeNull();
+    // Numbers: the Key and Capo pills stay in view, dimmed and out of use.
+    expect((host.querySelector('button[aria-label="Capo"]') as HTMLButtonElement).disabled).toBe(
+      true,
+    );
     expect(host.textContent).toContain("1");
+  });
+
+  it("in numbers, still shows the key and capo, dimmed and out of use", async () => {
+    show(
+      <PhoneViewer
+        sets={[song]}
+        live={{ setId: "song", slideId: "v1" }}
+        prefsScope="band"
+        leadBySet={{ song: { key: "A", capo: 2 } }}
+      />,
+    );
+    act(() => tab("numbers").click());
+    const key = tab("A") as HTMLButtonElement;
+    const capo = host.querySelector<HTMLButtonElement>('button[aria-label="Capo"]')!;
+    expect(key.disabled).toBe(true);
+    expect(capo.disabled).toBe(true);
+    expect(capo.textContent).toBe("2");
+    expect(key.closest(".opacity-40")).not.toBeNull();
+    // Numbers ignore the capo: A's 1 is A.
+    expect(live()).toMatch(/^1/);
+    act(() => tab("letters").click());
+    expect((tab("A") as HTMLButtonElement).disabled).toBe(false);
+    expect(tab("A").closest(".opacity-40")).toBeNull();
   });
 
   it("keeps only what the musician changed, so the leader's key still reaches them", async () => {
