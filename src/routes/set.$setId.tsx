@@ -141,6 +141,8 @@ import { NumberStepper } from "@/components/NumberStepper";
 import { useIsSignedIn } from "@/lib/authStore";
 import { useNativeApp } from "@/hooks/use-native-app";
 import { ACCOUNT_NOTE_CLASS, REQUIRES_ACCOUNT } from "@/lib/account-notes";
+import { breakLongLines } from "@/lib/long-lines";
+import { withLyricRuler } from "@/lib/measure-lyric";
 import { MEDIA_ACCEPT, MEDIA_ACCEPT_NO_VIDEO } from "@/lib/media";
 import { ShareSetDialog } from "@/components/ShareSetDialog";
 import {
@@ -2045,6 +2047,7 @@ function ChordControls({
 const CHORD_SHEET_KEY = "phyto_chord_sheet_hidden";
 // Desktop: a Standard song edited as a table instead of the text box.
 const STANDARD_TABLE_KEY = "phyto_standard_table";
+const SPLIT_LONG_KEY = "phyto_split_long_lines";
 
 /**
  * Mirrors what the phone view shows once someone turns chords on, so the leader
@@ -2186,6 +2189,9 @@ function Importers({
     const stored = localStorage.getItem("phyto_lines_per_slide");
     return stored ? Math.max(1, Number(stored) || 2) : 2;
   });
+  // Split long lines: on this device, break pasted and imported lines that are
+  // too wide for the slide (lib/long-lines).
+  const [splitLong, setSplitLong] = useState(() => localStorage.getItem(SPLIT_LONG_KEY) === "1");
   // Seed the textarea from the stored slides in the SAME render the component
   // mounts, so the live-sync effect's first run sees text that round-trips to
   // identical content and writes nothing. (The old mount-effect reconstruction
@@ -2451,6 +2457,36 @@ function Importers({
       <PillSwitch label={label} checked={checked} onCheckedChange={onChange} />
     </span>
   );
+  /** Lyrics with the lines too wide for a slide broken, as the song template
+   *  in use now draws them. */
+  const breakLong = (text: string) => {
+    const { songTemplate, background } = useLibrary.getState();
+    const template = useSongTemplateDraft.getState().draft ?? songTemplate;
+    return withLyricRuler(template, background.aspect, (width, max) =>
+      breakLongLines(text, width, max),
+    );
+  };
+  const breakIfOn = (text: string) => (splitLong ? breakLong(text).text : text);
+  /** Switching it on also breaks the open song. Off only stops later breaks:
+   *  Undo, or joining the lines by hand, takes these back. */
+  const toggleSplitLong = (on: boolean) => {
+    setSplitLong(on);
+    try {
+      localStorage.setItem(SPLIT_LONG_KEY, on ? "1" : "0");
+    } catch {}
+    if (!on || !lyrics.trim()) return;
+    const broken = breakLong(lyrics);
+    if (broken.text === lyrics) return;
+    const nextRoles = broken.from.map((i) => roles[i] ?? null);
+    // Breaks placed by hand stay put; otherwise the song is divided again, so
+    // Lines per slide counts the lines as they now are.
+    const divided = customBreaks ? broken.text : applyDividers(broken.text, linesPer);
+    lastPush.current = 0; // always its own undo step
+    pushHistory();
+    setRoles(remapRoles(broken.text, divided, nextRoles));
+    setLyrics(divided);
+  };
+
   const songToggles = (
     <>
       {toggle(phone ? "C" : "Chords", !chordsHidden, (on) =>
@@ -2735,8 +2771,8 @@ function Importers({
     const normalised = normaliseChordSheet(pasted);
     if (normalised === pasted) {
       // Nothing chord-shaped. Plain lyrics can still carry "[Chorus] x3", which
-      // would be projected; otherwise let the browser paste.
-      const cleaned = cleanSectionLabels(pasted);
+      // would be projected, or lines to split; otherwise let the browser paste.
+      const cleaned = breakIfOn(cleanSectionLabels(pasted));
       if (cleaned === pasted) return;
       const { selectionStart, selectionEnd } = e.currentTarget;
       e.preventDefault();
@@ -2746,7 +2782,7 @@ function Importers({
     // Divided the same way a search-imported song is: --- every linesPer real
     // lyric lines, so a pasted chord sheet lands pre-split into slides instead
     // of arriving as one continuous, undivided block.
-    const folded = applyDividers(normalised, linesPer);
+    const folded = applyDividers(breakIfOn(normalised), linesPer);
     const { selectionStart, selectionEnd } = e.currentTarget;
     e.preventDefault();
     // Splice in the box's own coordinates, then let commitFromBox translate the
@@ -2955,10 +2991,16 @@ function Importers({
                           searchSeq.current++;
                           setSongSearching(false);
                           setSongErr(null);
-                          const imported = applyDividers(s.lyrics, linesPer);
                           const open = useLibrary.getState().sets[setId];
+                          // The grid keeps a line of every language side by
+                          // side, so its lines are never broken.
+                          const grid = !!open && songLayoutOf(open) === "multilang";
+                          const imported = applyDividers(
+                            grid ? s.lyrics : breakIfOn(s.lyrics),
+                            linesPer,
+                          );
                           if (open?.customBreaks) updateSet(setId, { customBreaks: undefined });
-                          if (open && songLayoutOf(open) === "multilang") {
+                          if (grid) {
                             // Into the grid's first column, one line per slide.
                             // English if the song has an English column.
                             const first = open.langs?.includes("en")
@@ -3083,6 +3125,7 @@ function Importers({
                     incrementLabel="More lines per slide"
                   />
                 </span>
+                {toggle(phone ? "Split" : "Split long lines", splitLong, toggleSplitLong)}
                 {songToggles}
                 {gridLyrics && !phone && <div ref={setToolbarSlot} className="contents" />}
                 {/* Standard: edit in the text box or as a table. Desktop: at
@@ -3229,6 +3272,7 @@ function Importers({
               lyrics={lyrics}
               roles={roles}
               noRoles={songLayout !== "response"}
+              breakPasted={breakIfOn}
               chords={chordCfg && !chordCfg.hidden ? chordCfg : undefined}
               toolbarSlot={toolbarSlot}
               phone={!!phone}

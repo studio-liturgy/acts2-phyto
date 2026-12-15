@@ -71,6 +71,7 @@ export function ResponseLyricEditor({
   toolbarSlot,
   phone = false,
   noRoles = false,
+  breakPasted = (text) => text,
   onUndo,
   onRedo,
 }: {
@@ -91,6 +92,8 @@ export function ResponseLyricEditor({
   /** A Standard song shown as a table: no reader column. Stored roles still
    *  travel with their lines, for a switch back to Call and Response. */
   noRoles?: boolean;
+  /** Split long lines: breaks the lines of pasted text too wide for a slide. */
+  breakPasted?: (text: string) => string;
   onUndo: () => void;
   onRedo: () => void;
 }) {
@@ -222,7 +225,7 @@ export function ResponseLyricEditor({
       commit(removeLyricLines(d, from, to));
     };
     const onPaste = (e: ClipboardEvent) => {
-      const pasted = (e.clipboardData?.getData("text") ?? "")
+      const pasted = breakPasted(e.clipboardData?.getData("text") ?? "")
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean);
@@ -647,7 +650,10 @@ export function ResponseLyricEditor({
                     }
                   }
                 }}
-                onPasteLines={(pasted, caret) => {
+                onPasteLines={(text, caret) => {
+                  const pasted = breakPasted(text)
+                    .split("\n")
+                    .map((l) => l.trim());
                   const d = doc();
                   const [left, right] = splitChordLine(row.text, caret);
                   const extra = pasted.slice(1);
@@ -754,7 +760,7 @@ function Line({
   onChordLine: (line: string) => void;
   onType: (value: string) => void;
   onKey: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
-  onPasteLines: (lines: string[], caret: number) => void;
+  onPasteLines: (text: string, caret: number) => void;
   /** No reader column (a Standard song as a table). */
   noRoles?: boolean;
 }) {
@@ -842,10 +848,7 @@ function Line({
             const pasted = e.clipboardData.getData("text").replace(/\r\n/g, "\n");
             if (!pasted.includes("\n")) return;
             e.preventDefault();
-            onPasteLines(
-              pasted.split("\n").map((l) => l.trim()),
-              e.currentTarget.selectionStart,
-            );
+            onPasteLines(pasted, e.currentTarget.selectionStart);
           }}
           className={`block w-full resize-none overflow-hidden bg-transparent py-1.5 pl-2 pr-2 text-sm leading-relaxed outline-none ${
             role === "people" ? "font-semibold" : ""
