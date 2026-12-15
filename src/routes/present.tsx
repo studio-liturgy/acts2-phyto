@@ -26,6 +26,7 @@ import { MediaAutoAdvance } from "@/components/MediaAutoAdvance";
 import { SongTemplateEditor } from "@/components/SongTemplateEditor";
 import { ScriptureTemplateEditor } from "@/components/ScriptureTemplateEditor";
 import { BackgroundEditor } from "@/components/BackgroundEditor";
+import { InstrumentalTag } from "@/components/InstrumentalTag";
 import { ShareGatheringDialog } from "@/components/ShareGatheringDialog";
 import { useAccountSlug } from "@/hooks/use-account-slug";
 import { inferredVersions, versionsMismatchWorkspace, visibleVersions } from "@/lib/versions";
@@ -2007,13 +2008,7 @@ function PresenterThumb({
           )}
           {index + 1}
         </div>
-        {instrumental && (
-          <div className="mono absolute inset-0 flex items-center justify-center">
-            <span className="rounded-full bg-black/60 px-2 py-1 text-[10px] uppercase tracking-wider text-white">
-              Instrumental
-            </span>
-          </div>
-        )}
+        {instrumental && <InstrumentalTag />}
       </button>
 
       {/* Hover-revealed Fast Edit pencil, top-right of the slide preview.

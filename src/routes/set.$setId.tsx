@@ -33,6 +33,7 @@ import {
   slidesToLyricsText,
   slidesToScriptureText,
 } from "@/lib/slide-text";
+import { InstrumentalTag } from "@/components/InstrumentalTag";
 import { SlideView } from "@/components/SlideView";
 import { PhoneSetTabs } from "@/components/phone/PhoneSetTabs";
 import { RoleAlignRow } from "@/components/RoleAlignRow";
@@ -98,6 +99,7 @@ import {
   hideChords,
   inlineToChordRows,
   insertChordAtBoxOffset,
+  isInstrumentalSlide,
   isNumberToken,
   looksLikeNumberChordStream,
   caretAfterLyricEdit,
@@ -723,13 +725,25 @@ function SetEditor() {
                       className={`grid ${phytoSet.songLayout === "multilang" || phone ? "grid-cols-1" : "grid-cols-2"} gap-2`}
                     >
                       {g.slides.map((s) => (
-                        <div key={s.id} className="relative overflow-hidden rounded-md">
+                        <div
+                          key={s.id}
+                          className="relative overflow-hidden rounded-md"
+                          title={
+                            isInstrumentalSlide(s)
+                              ? "Chords only: skipped when presenting"
+                              : undefined
+                          }
+                        >
                           {phytoSet.songLayout === "multilang" && (
                             <span className="mono absolute left-1 top-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-[10px] tabular-nums text-white">
                               {phytoSet.slides.findIndex((x) => x.id === s.id) + 1}
                             </span>
                           )}
-                          <SlideView slide={s} variant="thumb" template={effectiveTemplate} />
+                          {/* Chords only: no words to show, and presenting skips it. */}
+                          <div className={isInstrumentalSlide(s) ? "opacity-40" : undefined}>
+                            <SlideView slide={s} variant="thumb" template={effectiveTemplate} />
+                          </div>
+                          {isInstrumentalSlide(s) && <InstrumentalTag />}
                         </div>
                       ))}
                     </div>
