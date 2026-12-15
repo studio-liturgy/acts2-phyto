@@ -1147,16 +1147,6 @@ function SetContent({
     arrangedEntries(set.slides ?? [], arrangement).length
       ? arrangedEntries(set.slides ?? [], effectiveArrangement(set.slides ?? [], arrangement))
       : [];
-  // Following, pictures and videos load only for the live slide and the next
-  // (or a set's first, before it's live), and stay once they have.
-  const loaded = useRef(new Set<string>()).current;
-  const near = (slide: PhoneSlide): boolean => {
-    if (liveAt === undefined) return true;
-    const i = slides.indexOf(slide);
-    const key = slide.id ?? `${set.id}:${i}`;
-    if (liveAt >= 0 ? i === liveAt || i === liveAt + 1 : i === 0) loaded.add(key);
-    return loaded.has(key);
-  };
   // Following: where the live slide sits among the slides as played.
   const played =
     arranged.length > 0 ? arranged.flatMap((e) => e.group.items.map((it) => it.slide)) : slides;
@@ -1410,11 +1400,7 @@ function SetContent({
                 isDark={isDark}
                 onPick={pickSlide(slide)}
               >
-                {slide.kind === "image" && !near(slide) ? (
-                  <MediaWaiting label="Picture" isDark={isDark} />
-                ) : (
-                  <MessageElement slide={slide} isDark={isDark} />
-                )}
+                <MessageElement slide={slide} isDark={isDark} />
               </FollowSlide>
             );
           }
@@ -1469,10 +1455,8 @@ function SetContent({
                           onEnded={video.onEnded}
                         />
                       </div>
-                    ) : near(slide) ? (
-                      <MediaSlide slide={slide} still />
                     ) : (
-                      <MediaWaiting label={slide.imageUrl ? "Picture" : "Video"} isDark={isDark} />
+                      <MediaSlide slide={slide} still />
                     )}
                   </FollowSlide>
                 ),
@@ -1491,7 +1475,7 @@ function SetContent({
 function MessageElement({ slide, isDark }: { slide: PhoneSlide; isDark: boolean }) {
   if (slide.kind === "image") {
     return slide.imageUrl ? (
-      <img src={slide.imageUrl} alt="" className="w-full rounded-lg" />
+      <img src={slide.imageUrl} alt="" loading="lazy" className="w-full rounded-lg" />
     ) : null;
   }
   const lines = (slide.lines ?? []).filter((l) => l.trim());
@@ -1538,20 +1522,6 @@ export interface LiveVideo {
   clock?: StoreApi<VideoClock | null>;
   onTime?: (current: number, duration: number) => void;
   onEnded?: () => void;
-}
-
-/** Following: a picture or video further on, not loaded until it's near. */
-function MediaWaiting({ label, isDark }: { label: string; isDark: boolean }) {
-  return (
-    <div
-      className={`flex aspect-video w-full items-center justify-center text-[10px] uppercase tracking-widest opacity-50 ${
-        isDark ? "bg-white/5" : "bg-black/5"
-      }`}
-      style={{ fontFamily: FONT_FAMILY_CSS.mono }}
-    >
-      {label}
-    </div>
-  );
 }
 
 /** Following: one slide of a set, the live one highlighted (and found by the
@@ -1679,7 +1649,7 @@ function MediaSlide({ slide, still = false }: { slide: PhoneSlide; still?: boole
   // Following: a video's first frame, with nothing to press: the leader plays
   // it, and the sound belongs to the room.
   if (still && slide.youtubeId) {
-    return <img src={youtubePosterUrl(slide.youtubeId)} alt="" className="w-full" />;
+    return <img src={youtubePosterUrl(slide.youtubeId)} alt="" loading="lazy" className="w-full" />;
   }
   if (still && slide.videoUrl) {
     return (
@@ -1723,7 +1693,9 @@ function MediaSlide({ slide, still = false }: { slide: PhoneSlide; still?: boole
   }
 
   if (slide.imageUrl) {
-    return <img src={slide.imageUrl} alt="" className="w-full" />;
+    // The browser loads it as it comes near the screen, so a long gathering
+    // doesn't download every picture at once.
+    return <img src={slide.imageUrl} alt="" loading="lazy" className="w-full" />;
   }
 
   return null;

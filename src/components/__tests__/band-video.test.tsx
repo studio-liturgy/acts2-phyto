@@ -8,7 +8,7 @@ import type { PhoneSet } from "@/lib/phone-viewer";
 import { useVideoClock, useVideoTime, type VideoClock } from "@/lib/video-time";
 
 // Videos on the band's phones: muted, playing along with the one that has
-// the sound, and pictures loaded only near the live slide.
+// the sound, and every picture and video shown for real.
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -148,17 +148,37 @@ describe("the band viewer's media", () => {
     vi.restoreAllMocks();
   });
 
-  it("loads the live picture and the next, and keeps what it has loaded", () => {
+  it("shows every real picture and video further on, the browser loading them as they come near", () => {
     show(<PhoneViewer sets={[media]} live={live("a")} prefsScope="band" video={video} />);
-    expect(pictures()).toEqual(["a.jpg", "b.jpg"]);
-    expect(host.textContent).toContain("Picture");
-    show(<PhoneViewer sets={[media]} live={live("c")} prefsScope="band" video={video} />);
     expect(pictures()).toEqual(["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
+    expect(
+      [...host.querySelectorAll("img")].every((i) => i.getAttribute("loading") === "lazy"),
+    ).toBe(true);
+    expect(host.querySelector("video")?.src).toContain("v.mp4#t=");
+    expect(host.textContent).not.toMatch(/Picture|Video/);
   });
 
-  it("loads a set's first picture before it's live", () => {
+  it("shows them before anything is live, and in a message", () => {
+    const message: PhoneSet = {
+      id: "msg",
+      title: "Message",
+      type: "message",
+      slides: [
+        { id: "p", kind: "point", pointType: "statement", lines: ["God is love"] },
+        { id: "i", kind: "image", imageUrl: "https://x.test/m.jpg" },
+      ],
+    };
     show(<PhoneViewer sets={[media]} live={null} prefsScope="band" video={video} />);
-    expect(pictures()).toEqual(["a.jpg"]);
+    expect(pictures()).toEqual(["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
+    show(
+      <PhoneViewer
+        sets={[message]}
+        live={{ setId: "msg", slideId: "p" }}
+        prefsScope="band"
+        video={video}
+      />,
+    );
+    expect(pictures()).toEqual(["m.jpg"]);
   });
 
   it("plays the live video along, muted, and shows the others still", () => {
