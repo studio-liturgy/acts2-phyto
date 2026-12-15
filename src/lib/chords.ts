@@ -29,6 +29,10 @@ export interface SongChords {
    *  flag rather than dropping the object so `key` and `display` survive being
    *  toggled off and back on. */
   hidden?: boolean;
+  /** The song is in a minor key: the relative minor of `key` ("C" + minor is
+   *  A minor). `key` stays the relative major, so transposing, numbers and
+   *  spelling work exactly as for a major song; only the key's name changes. */
+  minor?: boolean;
 }
 
 /** The twelve keys offered in the editor, indexed by semitone from C. */
@@ -104,6 +108,35 @@ export function transposeChord(token: string, fromKey: string, toKey: string): s
   return out;
 }
 
+/** A key's name: the major key itself, or its relative minor ("C" in a minor
+ *  song is "Am", "F#" is "D#m"), spelled the way the song's chords are. */
+export function keyName(key: string, minor?: boolean): string {
+  if (!minor) return key;
+  const p = pitchOf(key);
+  return p === null ? key : `${spell(p + 9, key)}m`;
+}
+
+/** The twelve keys a picker offers in one mode, in KEYS order: each stored
+ *  key (the relative major) with its name. */
+export function keyChoices(minor?: boolean): { key: string; name: string }[] {
+  return KEYS.map((key) => ({ key, name: keyName(key, minor) }));
+}
+
+/** The diatonic chords of a song's key, in scale order from its tonic: a
+ *  minor song starts on its relative minor (Am Bdim C Dm Em F G in A minor). */
+export function keyChords(key: string, minor?: boolean): string[] {
+  const all = diatonicChords(key);
+  return minor ? [...all.slice(5), ...all.slice(0, 5)] : all;
+}
+
+/** The key a guitarist's capo shapes are in: the sounding key moved down
+ *  `capo` frets (Eb with a capo on 3 plays C shapes). */
+export function capoShapeKey(key: string, capo: number): string {
+  const p = pitchOf(key);
+  if (p === null || !capo) return key;
+  return KEYS[(((p - capo) % 12) + 12) % 12];
+}
+
 /** Convert a chord token to its Nashville number in `key` — Am in G becomes "2m". */
 export function chordToNumber(token: string, key: string): string {
   const c = parseChord(token);
@@ -128,16 +161,23 @@ export function renderChord(token: string, cfg: SongChords): string {
 }
 
 /**
- * Map a key tag from an imported song onto one of the twelve keys used here.
- * Minor tags fold to their relative major ("Am" → "C", "Em" → "G"), since
- * numbers are reckoned from the major scale. Unrecognised tags return null.
+ * Read a key tag from an imported song: the key stored (one of the twelve
+ * used here) and whether the song is minor. Minor tags are stored as their
+ * relative major ("Am" → C, minor; "Em" → G, minor), since numbers are
+ * reckoned from the major scale. Unrecognised tags return null.
  */
-export function normaliseKeyTag(tag: string): string | null {
-  const m = /^([A-G][#b]?)\s*(m|min|minor)?$/i.exec(tag.trim());
+export function parseKeyTag(tag: string): { key: string; minor: boolean } | null {
+  const m = /^([A-G][#b]?)\s*(m|min|minor|maj|major)?$/i.exec(tag.trim());
   if (!m) return null;
   const pitch = pitchOf(m[1].charAt(0).toUpperCase() + m[1].slice(1));
   if (pitch === null) return null;
-  return KEYS[m[2] ? (pitch + 3) % 12 : pitch];
+  const minor = !!m[2] && /^m(in(or)?)?$/i.test(m[2]);
+  return { key: KEYS[minor ? (pitch + 3) % 12 : pitch], minor };
+}
+
+/** The key a tag names, as stored (see parseKeyTag): "Am" → "C". */
+export function normaliseKeyTag(tag: string): string | null {
+  return parseKeyTag(tag)?.key ?? null;
 }
 
 /** Semitones above the tonic for each written scale degree. */
@@ -1338,11 +1378,16 @@ export function chordProToInline(text: string): string {
  * this only when it's about to build a fresh `SongChords` config.
  */
 export function chordProKey(text: string): string | null {
+  return chordProKeyTag(text)?.key ?? null;
+}
+
+/** A ChordPro file's own key with its mode ({key: "Am"} → C, minor). */
+export function chordProKeyTag(text: string): { key: string; minor: boolean } | null {
   for (const line of text.split("\n")) {
     const directive = CHORDPRO_DIRECTIVE.exec(line);
     if (directive && directive[1].toLowerCase() === "key" && directive[2]) {
-      const key = normaliseKeyTag(directive[2].trim());
-      if (key) return key;
+      const tag = parseKeyTag(directive[2].trim());
+      if (tag) return tag;
     }
   }
   return null;

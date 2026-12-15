@@ -3,7 +3,15 @@ import { QRCodeSVG } from "qrcode.react";
 import { ChordLine } from "@/components/ChordLine";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { TapRange } from "@/components/TapRange";
-import { guessKey, KEYS, stripChords, transposeLyrics, type SongChords } from "@/lib/chords";
+import {
+  capoShapeKey,
+  guessKey,
+  keyChoices,
+  keyName,
+  stripChords,
+  transposeLyrics,
+  type SongChords,
+} from "@/lib/chords";
 import { groupSlides, hiddenSlideIndices, opensSection } from "@/lib/sections";
 import { arrangedEntries, effectiveArrangement } from "@/lib/arrangements";
 import { renderInline } from "@/lib/inline-format";
@@ -194,11 +202,9 @@ export function PhoneViewer({
     if (onPrefsChange) onPrefsChange(next);
     else setInternalPrefs(next);
   };
-  // A viewer's own transpose/letters-numbers choice, kept per set so flipping
-  // between tabs and back doesn't lose it. Deliberately not persisted.
-  const [chordOverrides, setChordOverrides] = useState<
-    Record<string, { key: string; display: "letters" | "numbers" }>
-  >({});
+  // A viewer's own transpose/letters-numbers/capo choice, kept per set so
+  // flipping between tabs and back doesn't lose it. Deliberately not persisted.
+  const [chordOverrides, setChordOverrides] = useState<Record<string, ChordOverride>>({});
   const menuRef = useRef<HTMLDivElement>(null);
   const tabBarRef = useRef<HTMLDivElement>(null);
   // The set's words scroll on their own; a new set starts at its top.
@@ -406,35 +412,49 @@ export function PhoneViewer({
 
   // A song's chord view: its own written key/display unless this viewer has
   // transposed or switched it themselves this session.
-  const chordConfigOf = (set: PhoneSet | null): ChordViewConfig | null => {
+  const chordConfigOf = (set: PhoneSet | null): ActiveChordConfig | null => {
     if (!set || !setHasChords(set)) return null;
     const writtenKey = setWrittenKey(set);
     const override = persistChords ? undefined : chordOverrides[set.id];
+    const key = override?.key ?? writtenKey;
+    const display = override?.display ?? set.chords?.display ?? "letters";
+    // A capo is this viewer's own (never written back to the set), and only
+    // means anything for letters: numbers read the same with or without one.
+    const capo = persistChords || display !== "letters" ? 0 : (override?.capo ?? 0);
     return {
       writtenKey,
-      key: override?.key ?? writtenKey,
-      display: override?.display ?? set.chords?.display ?? "letters",
+      key,
+      display,
+      minor: !!set.chords?.minor,
+      capo,
+      // What the chords are drawn in: the capo's shapes, else the key itself.
+      shapeKey: capoShapeKey(key, capo),
     };
   };
   const activeChordConfig = chordConfigOf(activeSet);
   const nextSet = following ? (sets[activeIdx + 1] ?? null) : null;
+  const nextChords = chordConfigOf(nextSet);
 
   // Chords follow the viewer's Show/Hide choice in every context — the g view's
   // hamburger and the presenter's settings panel both drive prefs.showChords,
   // except the leader's own phone preview, which always shows them.
   const showChords = alwaysShowChords || prefs.showChords;
 
-  const setActiveChordOverride = (
-    patch: Partial<{ key: string; display: "letters" | "numbers" }>,
-  ) => {
+  const setActiveChordOverride = (patch: Partial<ChordOverride>) => {
     if (!activeSet || !activeChordConfig) return;
     if (persistChords) {
-      onChordChange!(activeSet.id, patch);
+      const { key, display } = patch;
+      onChordChange!(activeSet.id, { key, display });
       return;
     }
     setChordOverrides((prev) => ({
       ...prev,
-      [activeSet.id]: { key: activeChordConfig.key, display: activeChordConfig.display, ...patch },
+      [activeSet.id]: {
+        key: activeChordConfig.key,
+        display: activeChordConfig.display,
+        capo: prev[activeSet.id]?.capo,
+        ...patch,
+      },
     }));
   };
 
@@ -603,7 +623,7 @@ export function PhoneViewer({
       {/* Chord controls — transpose and letters/numbers. */}
       {showChords && activeChordConfig && (
         <div
-          className={`flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2 ${borderClass}`}
+          className={`flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-4 py-2 ${borderClass}`}
         >
           <div className="flex items-center gap-2">
             {(["numbers", "letters"] as const).map((d) => {
@@ -648,7 +668,7 @@ export function PhoneViewer({
                         : "border-black text-black hover:bg-black/10"
                     }`}
                   >
-                    {activeChordConfig.key}
+                    {keyName(activeChordConfig.key, activeChordConfig.minor)}
                     <ChevronDown className="h-3 w-3 shrink-0" />
                   </button>
                 </DropdownMenuTrigger>
@@ -660,7 +680,7 @@ export function PhoneViewer({
                       : "border-black/20 bg-white text-black"
                   }`}
                 >
-                  {KEYS.map((k) => (
+                  {keyChoices(activeChordConfig.minor).map(({ key: k, name }) => (
                     <DropdownMenuItem
                       key={k}
                       onClick={() => setActiveChordOverride({ key: k })}
@@ -671,11 +691,68 @@ export function PhoneViewer({
                           : "focus:bg-black/10 focus:text-black"
                       }`}
                     >
-                      {k}
+                      {name}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
+              {/* A guitarist's capo: the chords show as the shapes played at
+                  that fret, while the key above stays what the band hears.
+                  Placeholder copy and layout. */}
+              {!persistChords && (
+                <>
+                  <span
+                    className={`text-[10px] uppercase tracking-wider ${mutedClass}`}
+                    style={{ fontFamily: "'Space Mono', monospace" }}
+                  >
+                    Capo
+                  </span>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        aria-label="Capo"
+                        style={{ fontFamily: "'Space Mono', monospace" }}
+                        className={`pill flex h-7 items-center gap-1.5 border pl-3 pr-2.5 text-xs tracking-wider transition ${
+                          prefs.isDark
+                            ? "border-white text-white hover:bg-white/10"
+                            : "border-black text-black hover:bg-black/10"
+                        }`}
+                      >
+                        {activeChordConfig.capo || "None"}
+                        <ChevronDown className="h-3 w-3 shrink-0" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      align="end"
+                      className={`max-h-[60vh] min-w-0 overflow-y-auto ${
+                        prefs.isDark
+                          ? "border-white/20 bg-black text-white"
+                          : "border-black/20 bg-white text-black"
+                      }`}
+                    >
+                      {CAPO_FRETS.map((fret) => (
+                        <DropdownMenuItem
+                          key={fret}
+                          onClick={() => setActiveChordOverride({ capo: fret })}
+                          style={{ fontFamily: "'Space Mono', monospace" }}
+                          className={`text-xs tracking-wider ${
+                            prefs.isDark
+                              ? "focus:bg-white/10 focus:text-white"
+                              : "focus:bg-black/10 focus:text-black"
+                          }`}
+                        >
+                          {fret === 0
+                            ? "None"
+                            : `${fret} · ${keyName(
+                                capoShapeKey(activeChordConfig.key, fret),
+                                activeChordConfig.minor,
+                              )} shapes`}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -743,7 +820,10 @@ export function PhoneViewer({
                 arrangement={arrangementsBySet[activeSet.id]}
                 isDark={prefs.isDark}
                 showChords={showChords}
-                chordConfig={activeChordConfig}
+                // Drawn in the capo's shapes (the key itself with no capo).
+                chordConfig={
+                  activeChordConfig && { ...activeChordConfig, key: activeChordConfig.shapeKey }
+                }
                 serifFont={prefs.fontFamily === "serif" ? "Georgia, serif" : undefined}
                 live={following ? (liveHere ? live : null) : undefined}
               />
@@ -751,7 +831,7 @@ export function PhoneViewer({
             {nextSet && (
               <NextUp
                 title={nextSet.title}
-                songKey={chordConfigOf(nextSet)?.key}
+                songKey={nextChords ? keyName(nextChords.key, nextChords.minor) : undefined}
                 mutedClass={mutedClass}
               />
             )}
@@ -930,6 +1010,16 @@ export function ViewerSettings({
 /** A viewer's current chord view for the active song — always derived from
  *  the set, never written back to it. `null` when the song has no chords. */
 type ChordViewConfig = { writtenKey: string; key: string; display: "letters" | "numbers" };
+
+/** The chord view the viewer works with: the minor flag, this viewer's capo
+ *  and the key its chords are drawn in. */
+type ActiveChordConfig = ChordViewConfig & { minor: boolean; capo: number; shapeKey: string };
+
+/** A viewer's own chord choices for one song (see chordOverrides). */
+type ChordOverride = { key: string; display: "letters" | "numbers"; capo?: number };
+
+/** The capo frets offered: none, then 1 to 11. */
+const CAPO_FRETS = Array.from({ length: 12 }, (_, i) => i);
 
 function SetContent({
   set,
