@@ -1429,8 +1429,10 @@ function SetContent({
                           slide={slide}
                           variant="stage"
                           videoCmd={video.cmd}
-                          muted
+                          muted={!!video.clock}
                           syncTo={video.clock}
+                          onTime={video.onTime}
+                          onEnded={video.onEnded}
                         />
                       </div>
                     ) : near(slide) ? (
@@ -1494,9 +1496,14 @@ function MessageElement({ slide, isDark }: { slide: PhoneSlide; isDark: boolean 
 }
 
 /** Following: the live video's commands and where the one with the sound is. */
+/** The live video: its play / pause, and either where the one with the
+ *  sound is (played along muted, in step) or, on the phone that has the
+ *  sound (the leader with no screen), where this one is and when it ends. */
 export interface LiveVideo {
   cmd: LiveState["videoCmd"];
-  clock: StoreApi<VideoClock | null>;
+  clock?: StoreApi<VideoClock | null>;
+  onTime?: (current: number, duration: number) => void;
+  onEnded?: () => void;
 }
 
 /** Following: a picture or video further on, not loaded until it's near. */

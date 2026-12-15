@@ -64,6 +64,14 @@ interface RemoteStore {
   setBand: (on: boolean) => void;
   /** The desktop presenter joins while its gathering is live. */
   joinAsPresenter: (gatheringId: string, slug: string) => void;
+  /** Leading the band from this phone with no screen (Present's Band
+   *  circle): this phone drives the slides as a presenter does, and the
+   *  band goes on as soon as it's in the room. */
+  leading: boolean;
+  leadBand: (gatheringId: string, slug: string) => void;
+  /** Stop leading: the band goes off (everyone following is disconnected)
+   *  and this phone leaves the room. */
+  endBand: () => void;
   start: (gatheringId: string, slug: string) => void;
   /** Disconnect: the screens go back to "Looking for remote...". */
   stop: () => void;
@@ -108,6 +116,8 @@ let settleTimer: ReturnType<typeof setTimeout> | null = null;
 const SETTLE_MS = 400;
 
 const NO_BAND = { on: false, n: 0 };
+/** Leading the band: turn it on once this phone is in the room. */
+let bandOnArrival = false;
 
 /** This window, as the room's live changes name it: browser, then window. */
 let windowName = "";
@@ -354,6 +364,10 @@ function connect() {
       if (reconnectingTimer) clearTimeout(reconnectingTimer);
       reconnectingTimer = null;
       useRemote.setState({ reconnecting: false, online: true });
+      if (bandOnArrival) {
+        bandOnArrival = false;
+        useRemote.getState().setBand(true);
+      }
       syncDeck();
       const follow = followsRoomLive({
         room: m.live,
@@ -476,6 +490,7 @@ function leaveRoom(goodbye: RemoteToRoom[] = []) {
       sock.close(1000, "Disconnected");
     } catch {}
   }
+  bandOnArrival = false;
   useRemote.setState({
     status: "idle",
     screens: 0,
@@ -483,6 +498,7 @@ function leaveRoom(goodbye: RemoteToRoom[] = []) {
     mode: null,
     online: false,
     band: NO_BAND,
+    leading: false,
   });
 }
 
@@ -529,6 +545,25 @@ export const useRemote = create<RemoteStore>((set, get) => ({
   setBand: (on) => {
     const session = sessionNow();
     if (get().online && session) sendMsg({ t: "band", on, session });
+  },
+  leading: false,
+  leadBand: (gatheringId, slug) => {
+    if (get().mode === "remote") return;
+    // A slide left live on this phone from another gathering must not reach
+    // the band: start from nothing.
+    const live = useLive.getState();
+    const g = useLibrary.getState().gatherings[gatheringId];
+    if (live.setId && !g?.setIds.includes(live.setId)) {
+      live.setLive({ setId: null, slideId: null, slideOcc: 0, blackout: false, clear: false });
+    }
+    get().joinAsPresenter(gatheringId, slug);
+    set({ leading: true });
+    if (get().online) get().setBand(true);
+    else bandOnArrival = true;
+  },
+  endBand: () => {
+    const session = sessionNow();
+    leaveRoom(session ? [{ t: "band", on: false, session }] : []);
   },
   joinAsPresenter: (gatheringId, slug) => {
     const s = get();

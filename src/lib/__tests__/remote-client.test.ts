@@ -315,3 +315,46 @@ describe("a playing video's time", () => {
     expect(s.of("vtime")).toEqual([]);
   });
 });
+
+describe("leading the band from this phone, with no screen", () => {
+  const session = { gatheringId: "g1", startedAt: NOW - 60_000 };
+  const lead = () => useRemote.getState().leadBand("g1", "my-church");
+
+  it("drives the room as a presenter does, and turns the band on once in", async () => {
+    lead();
+    expect(useRemote.getState()).toMatchObject({ mode: "presenter", leading: true });
+    const s = await letIn();
+    expect(s.sent[0]).toEqual({ t: "auth", token: "tok", presenter: true });
+    expect(s.of("band")).toEqual([{ t: "band", on: true, session }]);
+    // The room says so: the sets go, for the band to follow.
+    s.receive({ t: "band", on: true, n: 0 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([...new Set(s.of("part").map((p) => p.id))]).toEqual(["s1", "s2"]);
+    useLive.getState().go("s1", "s1-a");
+    expect(s.of("live").at(-1)?.live.slideId).toBe("s1-a");
+  });
+
+  it("starts from nothing when a slide from another gathering was left live", () => {
+    useLive.getState().go("other", "other-a");
+    lead();
+    expect(useLive.getState().setId).toBeNull();
+  });
+
+  it("stopping turns the band off for everyone, then leaves", async () => {
+    lead();
+    const s = await letIn();
+    useRemote.getState().endBand();
+    expect(s.of("band").at(-1)).toEqual({ t: "band", on: false, session });
+    expect(s.readyState).toBe(3);
+    expect(useRemote.getState()).toMatchObject({ mode: null, leading: false, online: false });
+  });
+
+  it("the session ending stops it too", async () => {
+    lead();
+    const s = await letIn();
+    useLibrary.setState({ gatherings: { g1: { ...gathering, is_live: false } } });
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(s.of("band").at(-1)).toEqual({ t: "band", on: false, session });
+    expect(useRemote.getState().leading).toBe(false);
+  });
+});
