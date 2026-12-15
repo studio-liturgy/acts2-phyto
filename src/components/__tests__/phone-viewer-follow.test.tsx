@@ -248,6 +248,42 @@ describe("PhoneViewer following the live slide", () => {
     expect(host.textContent).not.toContain("(G)");
   });
 
+  it("names a minor song's key, here and as what comes next", () => {
+    const minor: PhoneSet = {
+      ...song,
+      id: "minor",
+      title: "In Minor",
+      // Stored as its relative major: Em is G, minor.
+      chords: { key: "G", display: "letters", minor: true },
+    };
+    follow([passage, minor], { setId: "ps", slideId: "j16" });
+    expect(host.textContent).toContain("Next · Key EmIn Minor");
+    follow([passage, minor], { setId: "minor", slideId: "v1" });
+    const keyPill = [...host.querySelectorAll("button")].find((b) => b.textContent === "Em");
+    expect(keyPill).toBeDefined();
+  });
+
+  it("draws a guitarist's capo as shapes, keeping the key the band hears", async () => {
+    follow([song], { setId: "song", slideId: "v1" });
+    const capo = host.querySelector<HTMLElement>('button[aria-label="Capo"]')!;
+    expect(capo.textContent).toBe("None");
+    await act(async () => {
+      capo.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    const fret = [...document.querySelectorAll('[role="menuitem"]')].find((m) =>
+      m.textContent?.startsWith("5 ·"),
+    ) as HTMLElement;
+    // G with a capo on 5: D shapes.
+    expect(fret.textContent).toBe("5 · D shapes");
+    await act(async () => fret.click());
+    expect(capo.textContent).toBe("5");
+    // The key still reads G; the live line's G chord is drawn as a D shape.
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "G")).toBe(true);
+    expect(live()).toContain("D");
+    expect(live()).not.toMatch(/^G/);
+    expect(live()).toContain("Amazing");
+  });
+
   it("shows chords by default and keeps the band's choices apart from the link's", () => {
     follow([song], { setId: "song", slideId: "v1" });
     expect(localStorage.getItem("phyto-band-chords")).toBe("true");
