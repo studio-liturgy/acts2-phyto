@@ -221,20 +221,87 @@ describe("PhoneViewer following the live slide", () => {
     expect(host.textContent).toContain("Next · Key AAmazing Grace");
   });
 
-  it("leaves someone looking at another set there until the next set goes live", () => {
+  it("leaves a musician on another set, even when the next set goes live, until they follow", () => {
     const sets = [song, passage, message];
     follow(sets, { setId: "song", slideId: "v1" });
+    expect(tab("Back to live")).toBeUndefined();
     act(() => tab("Message").click());
     expect(marked()).toHaveLength(0);
     follow(sets, { setId: "song", slideId: "c" });
     expect(host.textContent).toContain("God is love");
-    // Back to live, by hand.
-    act(() => tab("Back to live").click());
-    expect(live()).toContain("chains");
-    expect(tab("Back to live")).toBeUndefined();
-    // Or when the next set goes live.
-    act(() => tab("Message").click());
+    // The next set going live doesn't take them there either.
     follow(sets, { setId: "ps", slideId: "j16" });
+    expect(host.textContent).toContain("God is love");
+    expect(marked()).toHaveLength(0);
+    // Following again, by hand: the live set, and the sets after it.
+    act(() => tab("Back to live").click());
+    expect(live()).toContain("English 16");
+    expect(tab("Back to live")).toBeUndefined();
+    follow(sets, { setId: "msg", slideId: "p1" });
+    expect(live()).toContain("God is love");
+  });
+
+  it("follows again when a musician opens the live set's own tab", () => {
+    const sets = [song, passage];
+    follow(sets, { setId: "song", slideId: "v1" });
+    act(() => tab("John 3:16-17").click());
+    act(() => tab("Amazing Grace").click());
+    expect(tab("Back to live")).toBeUndefined();
+    follow(sets, { setId: "ps", slideId: "j16" });
+    expect(live()).toContain("English 16");
+  });
+
+  const content = () => host.querySelector<HTMLElement>(".overflow-y-auto")!;
+  // The words' scrolling (the tab bar's centring scrolls sideways).
+  const placed = () => scrolls.filter((o) => "top" in o).length;
+  const touch = (type: string, y: number) =>
+    act(() => {
+      const e = new Event(type, { bubbles: true }) as Event & { touches: { clientY: number }[] };
+      Object.defineProperty(e, "touches", { value: [{ clientY: y }] });
+      content().dispatchEvent(e);
+    });
+
+  it("leaves a musician where they scrolled, through new slides and sets, until they follow", () => {
+    const sets = [song, passage];
+    follow(sets, { setId: "song", slideId: "v1" });
+    // A tap that barely moves isn't scrolling.
+    touch("touchstart", 300);
+    touch("touchmove", 305);
+    expect(tab("Back to live")).toBeUndefined();
+    touch("touchmove", 200);
+    const before = placed();
+    follow(sets, { setId: "song", slideId: "c" });
+    follow(sets, { setId: "ps", slideId: "j16" });
+    expect(placed()).toBe(before);
+    expect(host.textContent).toContain("Amazing");
+    expect(host.textContent).not.toContain("English 16");
+    act(() => tab("Back to live").click());
+    expect(live()).toContain("English 16");
+    expect(placed()).toBeGreaterThan(before);
+  });
+
+  it("the wheel counts as scrolling, and following again glides back to the live slide", () => {
+    follow([song], { setId: "song", slideId: "v1" });
+    act(() => content().dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 120 })));
+    const before = placed();
+    follow([song], { setId: "song", slideId: "c" });
+    expect(placed()).toBe(before);
+    // The live slide is still marked, so they can see where the leader is.
+    expect(live()).toContain("chains");
+    act(() => tab("Back to live").click());
+    expect(scrolls.at(-1)?.behavior).toBe("smooth");
+    follow([song], { setId: "song", slideId: "v2" });
+    expect(placed()).toBe(before + 2);
+  });
+
+  it("keeps the leader's own band view, which drives, following", () => {
+    const sets = [song, passage];
+    follow(sets, { setId: "song", slideId: "v1" }, { onPick: () => {} });
+    act(() => content().dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 120 })));
+    act(() => tab("John 3:16-17").click());
+    follow(sets, { setId: "song", slideId: "c" }, { onPick: () => {} });
+    expect(tab("Back to live")).toBeDefined();
+    follow(sets, { setId: "ps", slideId: "j16" }, { onPick: () => {} });
     expect(live()).toContain("English 16");
   });
 

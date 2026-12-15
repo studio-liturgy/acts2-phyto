@@ -203,6 +203,12 @@ export function PhoneViewer({
 }) {
   const following = live !== undefined;
   const liveSetId = sets.find((s) => s.id === live?.setId)?.id ?? null;
+  // A musician (following, with nothing to tap): once they open another set
+  // or scroll away, they stay where they are until they choose to follow
+  // again. The leader's own band view, which drives, keeps following.
+  const holdsPlace = following && !onPick;
+  const [tracking, setTracking] = useState(true);
+  const onLive = following && (!holdsPlace || tracking);
   const firstId = activeId ?? liveSetId ?? sets[0]?.id ?? null;
   const [activeSetId, setActiveSetId] = useState<string | null>(firstId);
   const [activeTabId, setActiveTabId] = useState<string | null>(firstId);
@@ -246,6 +252,7 @@ export function PhoneViewer({
 
   // Select a set from inside (tab tap / swipe), reporting back to the caller.
   const selectSet = (id: string) => {
+    if (holdsPlace) setTracking(id === liveSetId);
     setActiveSetId(id);
     setActiveTabId(id);
     onActiveChange?.(id);
@@ -270,12 +277,13 @@ export function PhoneViewer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sets.map((s) => s.id).join("|")]);
 
-  // Following: the set that goes live opens. Someone looking at another set
-  // keeps it until the next one goes live, or they tap back to the live one.
+  // Following: the set that goes live opens, unless a musician has gone
+  // elsewhere (see holdsPlace).
   useEffect(() => {
-    if (!liveSetId) return;
+    if (!liveSetId || !onLive) return;
     setActiveSetId(liveSetId);
     setActiveTabId(liveSetId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveSetId]);
 
   useEffect(() => {
@@ -397,11 +405,18 @@ export function PhoneViewer({
     box.scrollTo({ top: Math.max(0, top - box.clientHeight * LIVE_AT), behavior });
   };
   useEffect(() => {
-    if (!following) return;
+    if (!onLive) return;
     handScrolled.current = false;
     placeLive(placedSet.current === shownSetId ? "smooth" : "instant");
     placedSet.current = shownSetId;
-  }, [following, liveKey, shownSetId]);
+  }, [onLive, liveKey, shownSetId]);
+  // A drag of more than a few pixels, or the wheel, is the musician's own
+  // scrolling (a tap isn't).
+  const touchY = useRef<number | null>(null);
+  const scrolledByHand = () => {
+    handScrolled.current = true;
+    if (holdsPlace) setTracking(false);
+  };
   // Anything that moves the words under it (pictures loading, the text size,
   // chords, an edit) puts the live slide back in place.
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -860,8 +875,13 @@ export function PhoneViewer({
         )}
         <div
           ref={contentRef}
-          onWheel={() => (handScrolled.current = true)}
-          onTouchMove={() => (handScrolled.current = true)}
+          onWheel={scrolledByHand}
+          onTouchStart={(e) => (touchY.current = e.touches[0]?.clientY ?? null)}
+          onTouchMove={(e) => {
+            const y = e.touches[0]?.clientY;
+            if (touchY.current === null || y === undefined) return;
+            if (Math.abs(y - touchY.current) > 10) scrolledByHand();
+          }}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
         >
           <div ref={bodyRef}>
@@ -899,10 +919,15 @@ export function PhoneViewer({
               to where the live slide sits. */}
           {following && <div className="h-[70vh]" />}
         </div>
-        {following && liveSetId && liveSetId !== shownSetId && (
+        {/* Placeholder (design pass): how a musician who isn't following
+            sees it, and follows again. */}
+        {following && liveSetId && (holdsPlace ? !tracking : liveSetId !== shownSetId) && (
           <button
             type="button"
-            onClick={() => selectSet(liveSetId)}
+            onClick={() => {
+              setTracking(true);
+              selectSet(liveSetId);
+            }}
             style={{ fontFamily: FONT_FAMILY_CSS.mono }}
             className={`pill absolute bottom-[calc(env(safe-area-inset-bottom,0px)+1rem)] left-1/2 z-20 h-11 -translate-x-1/2 px-5 text-xs uppercase tracking-wider shadow-lg ${
               prefs.isDark ? "bg-white text-black" : "bg-black text-white"
