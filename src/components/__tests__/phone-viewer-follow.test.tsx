@@ -357,4 +357,22 @@ describe("PhoneViewer following the live slide", () => {
     expect(localStorage.getItem("phyto-band-chords")).toBe("true");
     expect(localStorage.getItem("phyto-viewer-chords")).toBeNull();
   });
+
+  it("the leader's tap puts a slide live; the band's page has nothing to tap", () => {
+    const onPick = vi.fn();
+    const at = (setId: string, slideId: string) => ({ setId, slideId });
+    const taps = () => [...host.querySelectorAll('[role="button"]')] as HTMLElement[];
+    follow([passage], at("ps", "j16"));
+    expect(taps()).toEqual([]);
+
+    follow([passage], at("ps", "j16"), { onPick });
+    act(() => taps()[1].click());
+    expect(onPick).toHaveBeenLastCalledWith("ps", "j17", 0);
+    follow([message], at("msg", "p1"), { onPick });
+    act(() => taps().at(-1)!.click());
+    expect(onPick).toHaveBeenLastCalledWith("msg", "i1", 0);
+    follow([media], at("media", "pic"), { onPick });
+    act(() => taps()[1].click());
+    expect(onPick).toHaveBeenLastCalledWith("media", "yt", 0);
+  });
 });

@@ -2,7 +2,9 @@
 // phone remote). The window or screen playing the video reports it: Stage
 // Output over a BroadcastChannel, the screen link through the screen room.
 
+import { useEffect, useState } from "react";
 import { create } from "zustand";
+import { createStore, type StoreApi } from "zustand/vanilla";
 
 export interface VideoTime {
   /** The slide playing (a report for another slide is stale). */
@@ -21,6 +23,21 @@ export interface VideoClock {
 }
 
 export const useVideoTime = create<VideoTime>(() => ({ slideId: null, current: 0, duration: 0 }));
+
+/** The video's position as this page hears it, stamped as each report comes
+ *  in: for a muted player keeping in step (the leader's own band view). Kept
+ *  out of React's state, so a playing video re-renders nothing. */
+export function useVideoClock(): StoreApi<VideoClock | null> {
+  const [clock] = useState(() => createStore<VideoClock | null>(() => null));
+  useEffect(
+    () =>
+      useVideoTime.subscribe((t) =>
+        clock.setState({ slideId: t.slideId, current: t.current, at: Date.now() }, true),
+      ),
+    [clock],
+  );
+  return clock;
+}
 
 export const VIDEO_TIME_CHANNEL = "stage-video-time-v1";
 

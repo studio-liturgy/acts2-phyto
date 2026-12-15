@@ -141,7 +141,15 @@ export function PhoneViewer({
   live,
   prefsScope = "viewer",
   video,
+  onPick,
+  qrUrl,
 }: {
+  /** Following, for the leader: a tap on a slide puts it live (its set, the
+   *  slide, and which time through an arranged song it is). */
+  onPick?: (setId: string, slideId: string, occ: number) => void;
+  /** What the menu's QR code carries, when not this page (the leader's
+   *  remote shows the band link). */
+  qrUrl?: string;
   /** Following: the live video's play / pause, and where the one with the
    *  sound is, so this phone plays it along, muted and in step. */
   video?: LiveVideo;
@@ -863,6 +871,11 @@ export function PhoneViewer({
                 serifFont={prefs.fontFamily === "serif" ? "Georgia, serif" : undefined}
                 live={following ? (liveHere ? live : null) : undefined}
                 video={video}
+                onPick={
+                  following && onPick
+                    ? (slideId, occ) => onPick(activeSet.id, slideId, occ)
+                    : undefined
+                }
               />
             )}
             {nextSet && (
@@ -917,7 +930,7 @@ export function PhoneViewer({
             <X className="h-6 w-6" />
           </button>
           <QRCodeSVG
-            value={phoneQrUrl(window.location.href)}
+            value={qrUrl ?? phoneQrUrl(window.location.href)}
             fgColor={phoneQrColors(prefs.isDark).fg}
             bgColor={phoneQrColors(prefs.isDark).bg}
             style={{ width: "min(80vw, 80vh, 400px)", height: "min(80vw, 80vh, 400px)" }}
@@ -1068,8 +1081,11 @@ function SetContent({
   serifFont,
   live,
   video,
+  onPick,
 }: {
   video?: LiveVideo;
+  /** Following: a tap on a slide puts it live. */
+  onPick?: (slideId: string, occ: number) => void;
   /** Following: the live slide, or null when it isn't in this set. Every
    *  slide then keeps a block of its own, the live one highlighted. */
   live?: ViewerLive | null;
@@ -1108,15 +1124,18 @@ function SetContent({
     return loaded.has(key);
   };
   // Following: where the live slide sits among the slides as played.
-  const liveAt =
-    live === undefined
-      ? undefined
-      : livePosition(
-          arranged.length > 0
-            ? arranged.flatMap((e) => e.group.items.map((it) => it.slide))
-            : slides,
-          live,
-        );
+  const played =
+    arranged.length > 0 ? arranged.flatMap((e) => e.group.items.map((it) => it.slide)) : slides;
+  const liveAt = live === undefined ? undefined : livePosition(played, live);
+  // The slide played k-th, and which time through the song that is.
+  const pickAt =
+    onPick &&
+    ((k: number) => {
+      const slide = played[k];
+      if (!slide?.id) return;
+      onPick(slide.id, played.slice(0, k).filter((p) => p.id === slide.id).length);
+    });
+  const pickSlide = (slide: PhoneSlide) => pickAt && (() => pickAt(slides.indexOf(slide)));
 
   if (set.type === "scripture") {
     // Group slides by section, preserving order
@@ -1147,6 +1166,7 @@ function SetContent({
               versions={set.versions}
               live={liveAt - slides.indexOf(group.run[0])}
               isDark={isDark}
+              onPick={pickAt && ((j) => pickAt(slides.indexOf(group.run[0]) + j))}
             />
           ))}
         </div>
@@ -1259,7 +1279,13 @@ function SetContent({
             chordConfig={chordConfig}
             showChords={showChordsHere}
             follow={
-              liveAt === undefined ? undefined : { counts: group.counts, live: liveAt - starts[i] }
+              liveAt === undefined
+                ? undefined
+                : {
+                    counts: group.counts,
+                    live: liveAt - starts[i],
+                    pick: pickAt && ((j) => pickAt(starts[i] + j)),
+                  }
             }
           />
         ))}
@@ -1316,6 +1342,7 @@ function SetContent({
                 versions={set.versions}
                 live={liveAt - slides.indexOf(b.run[0])}
                 isDark={isDark}
+                onPick={pickAt && ((j) => pickAt(slides.indexOf(b.run[0]) + j))}
               />
             );
           }
@@ -1343,7 +1370,12 @@ function SetContent({
           const slide = b.slide;
           if (liveAt !== undefined) {
             return (
-              <FollowSlide key={i} live={slides.indexOf(slide) === liveAt} isDark={isDark}>
+              <FollowSlide
+                key={i}
+                live={slides.indexOf(slide) === liveAt}
+                isDark={isDark}
+                onPick={pickSlide(slide)}
+              >
                 {slide.kind === "image" && !near(slide) ? (
                   <MediaWaiting label="Picture" isDark={isDark} />
                 ) : (
@@ -1387,6 +1419,7 @@ function SetContent({
                     key={slide.id ?? i}
                     live={slides.indexOf(slide) === liveAt}
                     isDark={isDark}
+                    onPick={pickSlide(slide)}
                   >
                     {slides.indexOf(slide) === liveAt &&
                     video &&
@@ -1487,10 +1520,14 @@ function FollowSlide({
   isDark,
   marks = false,
   className = "",
+  onPick,
   children,
 }: {
   live: boolean;
   isDark: boolean;
+  /** The leader's tap puts this slide live. Not focusable: a pedal's Space
+   *  is for the slides, never for whatever was tapped last. */
+  onPick?: () => void;
   /** Call and Response's L / P marks hang left of the words: leave them room. */
   marks?: boolean;
   className?: string;
@@ -1499,7 +1536,9 @@ function FollowSlide({
   return (
     <div
       aria-current={live ? "true" : undefined}
-      className={`-mx-2 rounded-lg border-l-4 py-1.5 pr-2 transition-opacity duration-200 ${marks ? "pl-5" : "pl-2"} ${
+      role={onPick ? "button" : undefined}
+      onClick={onPick}
+      className={`-mx-2 rounded-lg border-l-4 ${onPick ? "cursor-pointer" : ""} py-1.5 pr-2 transition-opacity duration-200 ${marks ? "pl-5" : "pl-2"} ${
         live
           ? `border-[var(--brand-green)] ${isDark ? "bg-white/[0.08]" : "bg-black/[0.06]"}`
           : "border-transparent opacity-70"
@@ -1518,7 +1557,9 @@ function LivePassage({
   versions,
   live,
   isDark,
+  onPick,
 }: {
+  onPick?: (i: number) => void;
   run: PhoneSlide[];
   reference?: string;
   versions?: string[];
@@ -1546,7 +1587,13 @@ function LivePassage({
           .filter((t) => t.text);
         if (!texts.length) texts.push({ key: "", text: (slide.lines ?? []).join(" ") });
         return (
-          <FollowSlide key={slide.id ?? i} live={i === live} isDark={isDark} className="space-y-2">
+          <FollowSlide
+            key={slide.id ?? i}
+            live={i === live}
+            isDark={isDark}
+            onPick={onPick && (() => onPick(i))}
+            className="space-y-2"
+          >
             {texts.map((t) => (
               <p key={t.key} className="leading-relaxed">
                 {renderInline(t.text)}
@@ -1679,7 +1726,7 @@ function SlideBlock({
 }: {
   /** Following: how many lines each of its slides has, and which one is live
    *  (anything outside them = not in this block). */
-  follow?: { counts: number[]; live: number };
+  follow?: { counts: number[]; live: number; pick?: (i: number) => void };
   section: string | undefined;
   lines: string[];
   roles?: (Role | null)[];
@@ -1727,6 +1774,7 @@ function SlideBlock({
                 key={i}
                 live={i === follow.live}
                 isDark={isDark}
+                onPick={follow.pick && (() => follow.pick?.(i))}
                 marks={roleStyle?.marks}
                 className={gap}
               >

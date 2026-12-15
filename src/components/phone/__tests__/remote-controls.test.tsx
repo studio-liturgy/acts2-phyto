@@ -2,7 +2,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Controls } from "../PhonePresent";
-import { gatheringRun, runIndex } from "@/lib/remote-run";
+import { sectionOptions } from "@/lib/arrangements";
+import { useRemote } from "@/lib/remote-client";
+import { gatheringRun, runIndex, type RunPos } from "@/lib/remote-run";
 import { useLibrary, useLive } from "@/lib/store";
 import type { Set as PhytoSet } from "@/lib/types";
 
@@ -72,9 +74,16 @@ let host: HTMLDivElement;
 let root: Root;
 const live = (setId: string, slideId: string) =>
   act(() => useLive.setState({ setId, slideId, slideOcc: 0 }));
-const show = (sets: Record<string, PhytoSet>) => {
+const show = (
+  sets: Record<string, PhytoSet>,
+  {
+    slug,
+    go = () => {},
+    arranged = {},
+  }: { slug?: string; go?: (p: RunPos | null) => void; arranged?: Record<string, string[]> } = {},
+) => {
   act(() => useLibrary.setState({ sets }));
-  const run = gatheringRun(["a", "b"], sets);
+  const run = gatheringRun(["a", "b"], sets, arranged);
   const liveAt = runIndex(run, useLive.getState());
   act(() =>
     root.render(
@@ -82,9 +91,10 @@ const show = (sets: Record<string, PhytoSet>) => {
         setIds={["a", "b"]}
         run={run}
         liveAt={liveAt}
-        go={() => {}}
-        arranged={{}}
+        go={go}
+        arranged={arranged}
         hidden={{}}
+        slug={slug}
       />,
     ),
   );
@@ -144,33 +154,160 @@ describe("phone remote: browsing while a later song is live", () => {
   });
 });
 
-describe("phone remote: the Chords tab", () => {
-  // The chart alone (the hidden slide row has the words too).
-  const chart = () =>
-    (host.querySelector(".overscroll-contain")?.textContent ?? "").replace(/\s+/g, " ");
+describe("phone remote: the band toggle", () => {
+  const setBand = vi.fn();
+  const band = (on: boolean, n = 0) => act(() => useRemote.setState({ band: { on, n } }));
+  const toggle = () => host.querySelector('nav [role="switch"][aria-label="Band"]') as HTMLElement;
+  // A followed slide's words (the chords sit among them).
+  const words = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ");
+  const followed = () => words(host.querySelector('[role="button"][aria-current="true"]'));
+  // The off dialog sits outside the remote.
+  const button = (name: string) =>
+    Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent === name)!;
+  const original = useRemote.getState().setBand;
+  beforeEach(() => {
+    setBand.mockReset();
+    useRemote.setState({ online: true, band: { on: false, n: 0 }, setBand });
+  });
+  afterEach(() => useRemote.setState({ setBand: original, online: false }));
 
-  it("shows the song tab tapped there, until the live slide moves", () => {
+  it("turns the band on, and the band view takes the controls' place under the same slide row", () => {
     live("b", "b1");
-    show({ a: grace, b: reasons });
-    tap(host.querySelector('button[aria-label="Chords"]')!);
-    expect(chart()).toContain("Bless the Lord");
+    show({ a: grace, b: reasons }, { slug: "my-church" });
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(host.querySelector('[aria-label="Edit"]')).not.toBeNull();
 
-    tap(songTab("Amazing Grace"));
-    settle();
-    expect(current()).toBe("Amazing Grace");
-    expect(chart()).toContain("sweet");
-    expect(chart()).not.toContain("Bless the Lord");
+    tap(toggle());
+    expect(setBand).toHaveBeenCalledWith(true);
+    band(true, 3);
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(toggle().textContent).toContain("3");
+    // The slide row is as it was; the controls give way to the band view,
+    // following the live slide, with its own Previous, Clear and Next.
+    expect(row().children).toHaveLength(4);
+    expect(host.querySelector('[aria-label="Edit"]')).toBeNull();
+    expect(followed()).toContain("Bless the Lord");
+    for (const label of ["Previous slide", "Next slide"]) {
+      expect(host.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
+    }
+    expect(button("Clear")).toBeDefined();
 
-    // (reset) goes back to the live song.
-    tap(host.querySelector('button[aria-label="Back to current slide"]')!);
-    expect(current()).toBe("10,000 Reasons");
-    expect(chart()).toContain("Bless the Lord");
-
-    // A new live slide does too.
-    tap(songTab("Amazing Grace"));
     live("b", "b2");
+    show({ a: grace, b: reasons }, { slug: "my-church" });
+    expect(followed()).toContain("O my soul");
+  });
+
+  it("shows the band view when the band was turned on elsewhere, and goes when it's off", () => {
+    live("a", "a1");
+    band(true, 1);
+    show({ a: grace, b: reasons }, { slug: "my-church" });
+    expect(followed()).toContain("Amazing grace");
+    band(false);
+    expect(followed()).toBeUndefined();
+    expect(host.querySelector('[aria-label="Edit"]')).not.toBeNull();
+  });
+
+  it("goes back to the controls and returns to the band view, the band staying on", () => {
+    live("b", "b1");
+    band(true, 2);
+    show({ a: grace, b: reasons }, { slug: "my-church" });
+    expect(followed()).toContain("Bless the Lord");
+
+    tap(host.querySelector('nav [aria-label="Controls"]')!);
+    expect(host.querySelector('[aria-label="Edit"]')).not.toBeNull();
+    expect(followed()).toBeUndefined();
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+
+    // From the controls, or from Settings, the guitar shows the band view
+    // again without asking anything.
+    tap(toggle());
+    expect(followed()).toContain("Bless the Lord");
+    tap(host.querySelector('nav [aria-label="Settings"]')!);
+    expect(followed()).toBeUndefined();
+    tap(toggle());
+    expect(followed()).toContain("Bless the Lord");
+    expect(setBand).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("Turn the band off?");
+  });
+
+  it("plays and pauses a live video from the band view, in Clear's place", () => {
+    const film = {
+      id: "b",
+      name: "Film",
+      kind: "media",
+      createdAt: 0,
+      updatedAt: 0,
+      slides: [{ id: "f1", kind: "video", videoSource: "file", videoUrl: "https://x.test/v.mp4" }],
+    } as PhytoSet;
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    live("b", "f1");
+    band(true);
+    show({ a: grace, b: film }, { slug: "my-church" });
+    expect(host.textContent).not.toContain("Clear");
+    tap(host.querySelector('[aria-label="Play video"]')!);
+    expect(useLive.getState().videoCmd?.action).toBe("play");
+    tap(host.querySelector('[aria-label="Pause video"]')!);
+    expect(useLive.getState().videoCmd?.action).toBe("pause");
+
+    live("a", "a1");
+    expect(button("Clear")).toBeDefined();
+  });
+
+  it("asks before turning the band off", () => {
+    band(true, 2);
+    show({ a: grace, b: reasons }, { slug: "my-church" });
+    tap(toggle());
+    expect(setBand).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Turn the band off?");
+    tap(button("Cancel"));
+    expect(setBand).not.toHaveBeenCalled();
+    tap(toggle());
+    tap(button("Turn off"));
+    expect(setBand).toHaveBeenCalledWith(false);
+  });
+
+  it("isn't there without a room to turn on", () => {
     show({ a: grace, b: reasons });
-    expect(current()).toBe("10,000 Reasons");
-    expect(chart()).toContain("O my soul");
+    expect(toggle()).toBeNull();
+  });
+
+  it("a tapped slide goes live, the right time through an arranged song", () => {
+    const chorus = {
+      ...grace,
+      slides: grace.slides.map((x, i) => ({ ...x, section: i ? "Chorus" : "Verse" })),
+    };
+    const [verse, refrain] = sectionOptions(chorus.slides).map((o) => o.key);
+    const go = vi.fn();
+    live("b", "b1");
+    band(true);
+    show(
+      { a: chorus, b: reasons },
+      { slug: "my-church", go, arranged: { a: [verse, refrain, refrain] } },
+    );
+    // Open Amazing Grace in the band view: the slide row glides there too.
+    scrolls.length = 0;
+    tap(button("Amazing Grace"));
+    expect(rowScrolls().at(-1)).toMatchObject({ left: 0, behavior: "smooth" });
+
+    const blocks = Array.from(host.querySelectorAll('[role="button"]')).filter((b) =>
+      words(b)?.includes("How sweet the sound"),
+    );
+    expect(blocks).toHaveLength(2);
+    tap(blocks[1]);
+    expect(go).toHaveBeenLastCalledWith(
+      expect.objectContaining({ setId: "a", slideId: "a2", occ: 1 }),
+    );
+  });
+
+  it("its own Previous and Next move the slides", () => {
+    const go = vi.fn();
+    live("b", "b1");
+    band(true);
+    show({ a: grace, b: reasons }, { slug: "my-church", go });
+    tap(host.querySelector('[aria-label="Next slide"]')!);
+    expect(go).toHaveBeenLastCalledWith(expect.objectContaining({ slideId: "b2" }));
+    tap(host.querySelector('[aria-label="Previous slide"]')!);
+    expect(go).toHaveBeenLastCalledWith(expect.objectContaining({ slideId: "a2" }));
   });
 });

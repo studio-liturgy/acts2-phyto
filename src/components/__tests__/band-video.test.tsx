@@ -5,7 +5,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { VideoLayer } from "@/components/SlideView";
 import { PhoneViewer, type LiveVideo } from "@/components/PhoneViewer";
 import type { PhoneSet } from "@/lib/phone-viewer";
-import type { VideoClock } from "@/lib/video-time";
+import { useVideoClock, useVideoTime, type VideoClock } from "@/lib/video-time";
 
 // Videos on the band's phones: muted, playing along with the one that has
 // the sound, and pictures loaded only near the live slide.
@@ -174,5 +174,25 @@ describe("the band viewer's media", () => {
   it("loads everything on the gathering link, as before", () => {
     show(<PhoneViewer sets={[media]} />);
     expect(pictures()).toEqual(["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
+  });
+});
+
+describe("the leader's own band view", () => {
+  it("keeps in step with what the screen reports, stamped as it comes", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(7_000);
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    let clock: StoreApi<VideoClock | null> | null = null;
+    function Probe() {
+      clock = useVideoClock();
+      return null;
+    }
+    act(() => root.render(<Probe />));
+    expect(clock!.getState()).toBeNull();
+    act(() => useVideoTime.setState({ slideId: "v", current: 12, duration: 60 }));
+    expect(clock!.getState()).toEqual({ slideId: "v", current: 12, at: 7_000 });
+    act(() => root.unmount());
+    vi.useRealTimers();
   });
 });

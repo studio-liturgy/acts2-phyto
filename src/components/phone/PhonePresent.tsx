@@ -8,7 +8,6 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
-  Guitar,
   Pause,
   Pencil,
   Play,
@@ -23,12 +22,14 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentType,
   type CSSProperties,
   type ReactNode,
 } from "react";
 import { PhoneBackHeader, PhoneScreen } from "@/components/phone/PhoneChrome";
 import { SlideView } from "@/components/SlideView";
-import { BandControls } from "@/components/BandControls";
+import { BandControls, BandToggle } from "@/components/BandControls";
+import { PhoneViewer } from "@/components/PhoneViewer";
 import { CopyLinkButton } from "@/components/CopyLinkButton";
 import { RemoteIcon } from "@/components/RemoteIcon";
 import { NumberStepper } from "@/components/NumberStepper";
@@ -76,8 +77,9 @@ import { useIsSignedIn } from "@/lib/authStore";
 import { useRemote } from "@/lib/remote-client";
 import { usePedal } from "@/hooks/use-pedal";
 import { pedalVideo } from "@/lib/pedal";
-import { screenLinkUrl } from "@/lib/remote-protocol";
-import { ChordChart } from "@/components/ChordChart";
+import { bandLinkUrl, screenLinkUrl } from "@/lib/remote-protocol";
+import { toPhoneSet } from "@/lib/gathering-phone-sets";
+import { useVideoClock } from "@/lib/video-time";
 import {
   centredIndex,
   gatheringRun,
@@ -610,65 +612,89 @@ function ConfirmPill({
 /** The browse position (an index into the run). Module level, so leaving
  *  Present and coming back keeps it. */
 let sharedBrowse = -1;
-/** The Controls view's open tab, kept the same way. */
-type RemoteTab = "controls" | "chords" | "settings";
+/** The Controls view's open tab, kept the same way. "band" is the band view,
+ *  there only while the band is on (else the controls show). */
+type RemoteTab = "controls" | "band" | "settings";
 let sharedTab: RemoteTab = "controls";
 
 /**
- * The Chords tab: the live song as a chord chart for the person leading,
- * following the slides as they go (a pedal, the arrows below, a tap on a
- * line). Previous / Next stay in thumb reach for playing without a pedal.
+ * The band view, in the remote's own controls while the band is on: the
+ * gathering as the musicians see it, following the live slide, in the space
+ * under the slide row (which stays as it is). A tap on a slide puts it live;
+ * its own Previous and Next stay in thumb reach, with Clear between them,
+ * or Play / Pause while a video is live. Videos play along muted: the
+ * screen has the sound.
+ *
+ * Placeholder: the look of the controls is still to come.
  */
-function RemoteChords({
+function BandView({
+  setIds,
   run,
-  at,
   liveAt,
   arranged,
   hidden,
   go,
   prev,
   next,
+  slug,
+  onBrowseSet,
 }: {
+  setIds: string[];
   run: RunPos[];
-  /** The run position whose set to show: the live slide, else the browsed one. */
-  at: number;
   liveAt: number;
   arranged: Record<string, string[]>;
   hidden: Record<string, string[]>;
   go: (p: RunPos | null) => void;
   prev: RunPos | null;
   next: RunPos | null;
+  slug: string;
+  /** A set opened in the view's own tabs: the slide row goes there too. */
+  onBrowseSet: (setId: string) => void;
 }) {
   const sets = useLibrary((s) => s.sets ?? NO_SETS);
   const live = useLive();
-  const pos = run[at];
-  const set = pos ? sets[pos.setId] : undefined;
-  const isLiveSet = liveAt >= 0 && run[liveAt]?.slot === pos?.slot;
+  const clock = useVideoClock();
+  // A set can sit in a gathering twice; it gets one tab, as on the band page.
+  const phoneSets = useMemo(
+    () => [...new Set(setIds)].flatMap((id) => (sets[id] ? [toPhoneSet(sets[id])] : [])),
+    [setIds, sets],
+  );
+  const { setId, slideId, slideOcc } = live;
+  const viewerLive = useMemo(
+    () => (setId && slideId ? { setId, slideId, slideOcc } : null),
+    [setId, slideId, slideOcc],
+  );
+  const qrUrl = typeof window !== "undefined" ? bandLinkUrl(window.location.origin, slug) : "";
+  // The slide tapped: in the live set's place when the set sits there twice.
+  const pick = (pickedSet: string, pickedSlide: string, occ: number) => {
+    const at = run.filter(
+      (p) => p.setId === pickedSet && p.slideId === pickedSlide && p.occ === occ,
+    );
+    go(at.find((p) => p.slot === run[liveAt]?.slot) ?? at[0] ?? null);
+  };
+  const liveIsVideo =
+    !!setId && sets[setId]?.slides.find((s) => s.id === slideId)?.kind === "video";
+  const playing = isVideoPlaying(live);
   const ARROW =
     "flex h-14 flex-1 items-center justify-center rounded-full bg-foreground text-background active:opacity-80 disabled:opacity-30";
+  const MIDDLE = "flex h-14 w-20 shrink-0 items-center justify-center rounded-full";
   return (
     <div className="flex min-h-0 flex-1 flex-col duration-200 animate-in fade-in-0">
-      {set && set.kind === "song" ? (
-        <ChordChart
-          set={set}
-          arrangement={arranged[set.id]}
-          hidden={hidden[set.id]}
-          liveSlideId={isLiveSet ? live.slideId : null}
-          liveOcc={live.slideOcc}
-          onPick={(slideId, occ) =>
-            go(
-              run.find((p) => p.slot === pos.slot && p.slideId === slideId && p.occ === occ) ??
-                null,
-            )
-          }
-          className="flex-1"
+      <div className="mt-2 min-h-0 flex-1 overflow-hidden border-t border-foreground/15">
+        <PhoneViewer
+          sets={phoneSets}
+          embedded
+          live={viewerLive}
+          prefsScope="band"
+          hiddenBySet={hidden}
+          arrangementsBySet={arranged}
+          video={{ cmd: live.videoCmd, clock }}
+          onPick={pick}
+          onActiveChange={onBrowseSet}
+          qrUrl={qrUrl}
         />
-      ) : (
-        <p className="mono flex-1 px-6 py-16 text-center text-xs uppercase tracking-wider text-muted-foreground">
-          {set ? "Chords show here during songs." : "Nothing is live yet."}
-        </p>
-      )}
-      <div className="flex shrink-0 gap-3 px-4 pb-4 pt-2">
+      </div>
+      <div className="flex shrink-0 gap-3 px-4 pb-4 pt-3">
         <button
           type="button"
           disabled={!prev}
@@ -679,6 +705,36 @@ function RemoteChords({
         >
           <ChevronLeft className="h-8 w-8" />
         </button>
+        {liveIsVideo ? (
+          <button
+            type="button"
+            onClick={() => {
+              haptic("firm");
+              live.setVideoPlaying(!playing);
+            }}
+            className={`${MIDDLE} border border-foreground active:bg-foreground/15`}
+            title={playing ? "Pause video" : "Play video"}
+            aria-label={playing ? "Pause video" : "Play video"}
+          >
+            {playing ? <Pause className="h-7 w-7" /> : <Play className="h-7 w-7" />}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              haptic("firm");
+              live.toggleBlackout();
+            }}
+            className={`${MIDDLE} mono text-xs uppercase tracking-wider ${
+              live.blackout
+                ? "bg-[var(--brand-red)] text-[var(--brand-white)]"
+                : "border border-foreground active:bg-foreground/15"
+            }`}
+            aria-pressed={live.blackout}
+          >
+            Clear
+          </button>
+        )}
         <button
           type="button"
           disabled={!next}
@@ -902,7 +958,7 @@ export function Controls({
   liveAt: number;
   go: (p: RunPos | null) => void;
   /** The gathering's song arrangements and hidden sections, by set id: the
-   *  Chords tab plays each song in the same order as the slides. */
+   *  band view plays each song in the same order as the slides. */
   arranged: Record<string, string[]>;
   hidden: Record<string, string[]>;
   /** The share slug the screens (and the band link) follow, when connected. */
@@ -916,6 +972,15 @@ export function Controls({
     sharedBrowse >= 0 && sharedBrowse < run.length ? sharedBrowse : Math.max(0, liveAt);
   const [browse, setBrowse] = useState(opening);
   const [tab, setTab] = useState<RemoteTab>(() => sharedTab);
+  // The band going on (here or on another device) opens the band view; the
+  // remote icon goes back to the controls and the guitar to the band view,
+  // the band staying on throughout.
+  const bandOn = useRemote((s) => s.band.on) && !!slug;
+  const [seenBand, setSeenBand] = useState(false);
+  if (bandOn !== seenBand) {
+    setSeenBand(bandOn);
+    if (bandOn) setTab("band");
+  }
   useEffect(() => {
     sharedTab = tab;
   }, [tab]);
@@ -945,15 +1010,11 @@ export function Controls({
   // going live, and following the index yanked the row back mid-browse.
   const liveKey = liveAt >= 0 && run[liveAt] ? runKey(run[liveAt]) : null;
   const [following, setFollowing] = useState(false);
-  // A song tab tapped on the Chords tab (a run index); null follows the live
-  // slide. The slide row is hidden there, so it can't carry the pick.
-  const [chordsPick, setChordsPick] = useState<number | null>(null);
   const [seenLive, setSeenLive] = useState(liveKey);
   if (seenLive !== liveKey) {
     setSeenLive(liveKey);
     setSettled(false);
     setFollowing(liveKey !== null);
-    setChordsPick(null);
   }
   useEffect(
     () => () => {
@@ -983,17 +1044,6 @@ export function Controls({
     centreOn(opening(), false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // The Chords tab hides the slide row; coming back, it opens on the live
-  // slide again (it may have moved on several slides meanwhile).
-  const prevTab = useRef(tab);
-  useLayoutEffect(() => {
-    if (prevTab.current === "chords" && tab !== "chords") {
-      setChordsPick(null);
-      centreOn(Math.max(0, liveAt), false);
-    }
-    prevTab.current = tab;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
   // A new live slide (a tap, Previous / Next, a section): the row follows it.
   const prevLive = useRef(liveKey);
   useEffect(() => {
@@ -1002,8 +1052,8 @@ export function Controls({
     prevLive.current = liveKey;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveKey]);
-  // The run rebuilt (a song edited, added or taken out): the row, and the
-  // Chords tab's pick, stay on the same slides wherever those now sit.
+  // The run rebuilt (a song edited, added or taken out): the row stays on
+  // the same slides wherever those now sit.
   const runSig = useMemo(() => run.map(runKey).join("|"), [run]);
   const prevRun = useRef(run);
   useLayoutEffect(() => {
@@ -1017,11 +1067,6 @@ export function Controls({
       setTarget(null);
       centreOn(at, false);
     }
-    setChordsPick((p) => {
-      if (p === null) return null;
-      const q = remapRunIndex(before, run, p);
-      return q >= 0 ? q : null;
-    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runSig]);
   const onScroll = () => {
@@ -1050,9 +1095,9 @@ export function Controls({
   // What the controls show: the glide's destination while gliding.
   const shown = target ?? browse;
   const browsed = run[shown];
-  // The Chords tab's song: the one picked there, else the live one.
-  const chordsAt = chordsPick ?? (liveAt >= 0 ? liveAt : shown);
-  const onChords = tab === "chords";
+  const onBand = tab === "band" && bandOn;
+  // With the band off, the band view's place is the controls'.
+  const shownTab: RemoteTab = tab === "band" && !bandOn ? "controls" : tab;
   const browsedSet = browsed ? sets[browsed.setId] : undefined;
   const playing = isVideoPlaying(live);
   const prev = stepRun(run, liveAt, -1);
@@ -1107,7 +1152,7 @@ export function Controls({
         </p>
       ) : (
         <>
-          <div className={tab === "chords" ? "hidden" : "shrink-0"}>
+          <div className="shrink-0">
             {/* One row of slides, the browsed one in the middle and its
               neighbours faded, each section's slides on one band of its
               colour. Swiping only looks; a tap puts it live. */}
@@ -1157,30 +1202,27 @@ export function Controls({
           </div>
           {/* The gathering's sets in a row, as on the /g live link: a tap
               brings that set's first slide to the middle of the row (looking
-              only; nothing goes live). Stays put with the slides. */}
-          <SetTabs
-            setIds={setIds}
-            sets={sets}
-            activeSlot={(onChords ? run[chordsAt] : browsed)?.slot ?? -1}
-            onReset={() => (onChords ? setChordsPick(null) : centreOn(liveAt, true))}
-            // Off only once the row rests on the live slide: never flickering
-            // off and on while slides scroll past. On the Chords tab, off
-            // while the chart follows the live song.
-            resetDim={
-              liveAt < 0 ||
-              (onChords ? chordsPick === null : following || (settled && shown === liveAt))
-            }
-            onPick={(slot) => {
-              const i = run.findIndex((p) => p.slot === slot);
-              if (i >= 0) {
-                haptic("tap");
-                // The Chords tab shows that song's chart; Controls glides the
-                // slide row to it. Neither puts anything live.
-                if (onChords) setChordsPick(i);
-                else centreOn(i, true);
-              }
-            }}
-          />
+              only; nothing goes live). Stays put with the slides. The band
+              view has its own tabs instead. */}
+          {!onBand && (
+            <SetTabs
+              setIds={setIds}
+              sets={sets}
+              activeSlot={browsed?.slot ?? -1}
+              onReset={() => centreOn(liveAt, true)}
+              // Off only once the row rests on the live slide: never flickering
+              // off and on while slides scroll past.
+              resetDim={liveAt < 0 || following || (settled && shown === liveAt)}
+              onPick={(slot) => {
+                const i = run.findIndex((p) => p.slot === slot);
+                if (i >= 0) {
+                  haptic("tap");
+                  // Glides the slide row there; nothing goes live.
+                  centreOn(i, true);
+                }
+              }}
+            />
+          )}
           {tab === "settings" ? (
             <div
               key="settings"
@@ -1188,17 +1230,23 @@ export function Controls({
             >
               <RemoteSettings set={browsedSet} slug={slug} />
             </div>
-          ) : tab === "chords" ? (
-            <RemoteChords
-              key="chords"
+          ) : onBand && slug ? (
+            <BandView
+              key="band"
+              setIds={setIds}
               run={run}
-              at={chordsAt}
               liveAt={liveAt}
               arranged={arranged}
               hidden={hidden}
               go={go}
               prev={prev}
               next={next}
+              slug={slug}
+              onBrowseSet={(setId) => {
+                const i =
+                  run[liveAt]?.setId === setId ? liveAt : run.findIndex((p) => p.setId === setId);
+                if (i >= 0) centreOn(i, true);
+              }}
             />
           ) : (
             // The mock-ups: a band for the sections (or the video's
@@ -1321,32 +1369,24 @@ export function Controls({
             </div>
           )}
           {/* Controls (a remote) and Settings (a gear) in the bottom bar's
-              place, as icons like the app's own tabs. */}
+              place, as icons like the app's own tabs, with the band's toggle
+              between them: on, the band view takes the controls' place. */}
           <nav className="flex shrink-0 border-t border-foreground/15 bg-background px-1.5 pb-[env(safe-area-inset-bottom)]">
-            {(
-              [
-                ["controls", "Controls", RemoteIcon],
-                ["chords", "Chords", Guitar],
-                ["settings", "Settings", Settings],
-              ] as const
-            ).map(([v, label, Icon]) => (
-              <button
-                key={v}
-                type="button"
-                onClick={() => {
-                  if (tab !== v) haptic("tap");
-                  setTab(v);
-                }}
-                aria-label={label}
-                title={label}
-                aria-pressed={tab === v}
-                className={`flex h-[54px] flex-1 items-center justify-center transition-colors ${
-                  tab === v ? "text-foreground" : "text-foreground/50"
-                }`}
-              >
-                <Icon className="h-[23px] w-[23px]" strokeWidth={1.5} />
-              </button>
-            ))}
+            <TabButton
+              tab={shownTab}
+              v="controls"
+              label="Controls"
+              Icon={RemoteIcon}
+              onPick={setTab}
+            />
+            {slug && <BandToggle showing={onBand} onShow={() => setTab("band")} />}
+            <TabButton
+              tab={shownTab}
+              v="settings"
+              label="Settings"
+              Icon={Settings}
+              onPick={setTab}
+            />
           </nav>
         </>
       )}
@@ -1363,6 +1403,39 @@ export function Controls({
         />
       )}
     </div>
+  );
+}
+
+/** One of the remote's tabs in its bottom bar, an icon like the app's own. */
+function TabButton({
+  tab,
+  v,
+  label,
+  Icon,
+  onPick,
+}: {
+  tab: RemoteTab;
+  v: RemoteTab;
+  label: string;
+  Icon: ComponentType<{ className?: string; strokeWidth?: number }>;
+  onPick: (v: RemoteTab) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (tab !== v) haptic("tap");
+        onPick(v);
+      }}
+      aria-label={label}
+      title={label}
+      aria-pressed={tab === v}
+      className={`flex h-[54px] flex-1 items-center justify-center transition-colors ${
+        tab === v ? "text-foreground" : "text-foreground/50"
+      }`}
+    >
+      <Icon className="h-[23px] w-[23px]" strokeWidth={1.5} />
+    </button>
   );
 }
 
