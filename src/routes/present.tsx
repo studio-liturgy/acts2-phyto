@@ -69,6 +69,7 @@ import {
   RotateCcw,
   Monitor,
   Smartphone,
+  Guitar,
   Wifi,
   Trash2,
 } from "lucide-react";
@@ -94,12 +95,11 @@ import {
   visibleSections,
   stepInSet,
 } from "@/lib/arrangements";
-import { crossSet, gatheringRun } from "@/lib/remote-run";
+import { crossSet, gatheringRun, runIndex, stepRun, type RunPos } from "@/lib/remote-run";
 import { ArrangementRow } from "@/components/ArrangementRow";
 import { hideDragGhost } from "@/lib/drag-ghost";
 import { PhoneViewer, ViewerSettings } from "@/components/PhoneViewer";
 import { loadPrefs, phoneSetHasChords, type PhoneSet, type ViewerPrefs } from "@/lib/phone-viewer";
-import { Switch } from "@/components/ui/switch";
 import type { Set as PhytoSet, SetKind, Slide } from "@/lib/types";
 import { z } from "zod";
 import { SONG_LAYOUTS, songLayoutOf, songPatternStyle, songPatterns } from "@/lib/song-layout";
@@ -116,7 +116,10 @@ import {
 import { SongLanguageBar } from "@/components/SongLanguageBar";
 import { usePedal } from "@/hooks/use-pedal";
 import { usePublishRoom } from "@/hooks/use-publish-room";
-import { BandControls, BandSwitch } from "@/components/BandControls";
+import { BandSwitch } from "@/components/BandControls";
+import { BandView, BandViewFrame } from "@/components/BandView";
+import { useRemote } from "@/lib/remote-client";
+import { bandLinkUrl } from "@/lib/remote-protocol";
 import { isTypingTarget, pedalVideo } from "@/lib/pedal";
 import { editedLangLines, songLangs } from "@/lib/multiling";
 
@@ -207,12 +210,15 @@ function setMatchesLyric(s: PhytoSet, q: string): boolean {
   );
 }
 
+/** Stable when there's no gathering, so the Band view doesn't rebuild. */
+const NO_BAND_IDS: string[] = [];
+
 const searchSchema = z.object({
   set: z.string().optional(),
   gathering: z.string().optional(),
   /** Which presenter view to open in. Round-trips through the set editor so
    *  going back from an edit lands on the mobile preview, not slides. */
-  view: z.enum(["slides", "mobile"]).optional(),
+  view: z.enum(["slides", "mobile", "band"]).optional(),
   /** Phone: opened from a live link's menu (Edit Gathering). */
   link: z.boolean().optional(),
   /** Phone: opened from the remote (Present tab): Back returns there. */
@@ -330,7 +336,7 @@ function Presenter() {
     if (gatheringFromUrl) {
       params.set("gathering", gatheringFromUrl);
       params.set("set", setId);
-      if (viewMode === "mobile") params.set("view", "mobile");
+      if (viewMode !== "slides") params.set("view", viewMode);
     } else {
       params.set("set", setId);
     }
@@ -352,10 +358,9 @@ function Presenter() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   // "slides" = the operator grid + output preview (default). "mobile" = a
   // preview of what congregants see on their phones, replacing the slide grid
-  // and right rail.
-  const [viewMode, setViewMode] = useState<"slides" | "mobile">(
-    viewFromUrl === "mobile" ? "mobile" : "slides",
-  );
+  // and right rail. "band" = the band view, the same way: what the musicians
+  // see, and while the band is on, driven from there.
+  const [viewMode, setViewMode] = useState<"slides" | "mobile" | "band">(viewFromUrl ?? "slides");
   // Display prefs for the mobile preview, driven by the settings panel beside
   // it (and shared with the preview so changes show live).
   const [phonePrefs, setPhonePrefs] = useState<ViewerPrefs>(() => loadPrefs());
@@ -475,6 +480,8 @@ function Presenter() {
   const isSignedIn = useIsSignedIn();
   const [showShareDialog, setShowShareDialog] = useState(false);
   const [showGoLiveDialog, setShowGoLiveDialog] = useState(false);
+  // The header's band share button opens the dialog on the band's tab.
+  const [shareOnBand, setShareOnBand] = useState(false);
   const [showEndSessionDialog, setShowEndSessionDialog] = useState(false);
   const [showDeleteGatheringDialog, setShowDeleteGatheringDialog] = useState(false);
   const [isGoingLive, setIsGoingLive] = useState(false);
@@ -491,6 +498,11 @@ function Presenter() {
   });
   usePublishRoom(activeGathering?.id ?? null, isLiveNow(activeGathering), share.slug);
   const shareUrl = share.slug ? liveLinkUrl(share.slug) : "";
+  const bandOn = useRemote((s) => s.band.on);
+  const bandUrl =
+    share.slug && typeof window !== "undefined"
+      ? bandLinkUrl(window.location.origin, share.slug)
+      : "";
 
   useEffect(() => {
     if (setFromUrl) setActiveSetId(setFromUrl);
@@ -569,6 +581,9 @@ function Presenter() {
   // Mobile preview only makes sense for a gathering (it's the multi-set phone
   // view). Viewing a single set falls back to slides, and the toggle is hidden.
   const effectiveViewMode = activeGathering ? viewMode : "slides";
+  // The Band view while the band is off is a preview only: no clicks, keys or
+  // pedal (valiantchan's rule), so nothing moves the slides from there.
+  const bandPreviewOnly = effectiveViewMode === "band" && !bandOn;
 
   // In the mobile preview, changing a song's key or letters/numbers writes back
   // to the actual set — mirroring the set editor: a key change transposes the
@@ -738,14 +753,14 @@ function Presenter() {
       else stepLive(a.step);
     },
     {
-      enabled: !!liveSet && !!liveSlide,
+      enabled: !!liveSet && !!liveSlide && !bandPreviewOnly,
       video: () => pedalVideo(liveSlide?.kind, isVideoPlaying(live), !!live.videoEnded),
     },
   );
 
   // Escape: blackout.
   useEffect(() => {
-    if (!liveSet || !liveSlide) return;
+    if (!liveSet || !liveSlide || bandPreviewOnly) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || isTypingTarget(e.target)) return;
       e.preventDefault();
@@ -753,7 +768,19 @@ function Presenter() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [liveSet, liveSlide, live]);
+  }, [liveSet, liveSlide, live, bandPreviewOnly]);
+
+  // The Band view's play order, Previous and Next: the same run the pedal
+  // and the phone remote step through.
+  const bandRun = useMemo(
+    () =>
+      activeGathering ? gatheringRun(activeGathering.setIds, sets, arrangeBySet, hiddenBySet) : [],
+    [activeGathering, sets, arrangeBySet, hiddenBySet],
+  );
+  const bandLiveAt = runIndex(bandRun, live);
+  const bandGo = (p: RunPos | null) => {
+    if (p) live.go(p.setId, p.slideId, p.occ);
+  };
 
   // The playbar follows Stage Output's reports.
   useEffect(() => listenVideoTime(), []);
@@ -816,21 +843,40 @@ function Presenter() {
                 <PanelLeftOpen className="h-5 w-5" />
               )}
             </button>
-            {/* Slides / Mobile view toggle — grouped with the sidebar toggle as
-                a "how the main area is shown" control. Only inside a gathering. */}
+            {/* Screen / Phone / Band view toggle — grouped with the sidebar
+                toggle as a "how the main area is shown" control. Only inside a
+                gathering. Placeholder look. */}
             {activeGathering && (
-              <div className="flex items-center gap-2 pl-1">
-                <Monitor
-                  className={`h-4 w-4 ${viewMode === "slides" ? "" : "text-muted-foreground"}`}
-                />
-                <Switch
-                  checked={viewMode === "mobile"}
-                  onCheckedChange={(on) => setViewMode(on ? "mobile" : "slides")}
-                  aria-label="Toggle mobile preview"
-                />
-                <Smartphone
-                  className={`h-4 w-4 ${viewMode === "mobile" ? "" : "text-muted-foreground"}`}
-                />
+              <div
+                role="radiogroup"
+                aria-label="View"
+                className="flex items-center rounded-full border border-foreground p-0.5"
+              >
+                {(
+                  [
+                    ["slides", "Screen", Monitor],
+                    ["mobile", "Phone", Smartphone],
+                    ["band", "Band", Guitar],
+                  ] as const
+                ).map(([mode, label, Icon]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={viewMode === mode}
+                    aria-label={label}
+                    title={label}
+                    onClick={() => setViewMode(mode)}
+                    onPointerUp={(e) => e.currentTarget.blur()}
+                    className={`flex h-8 w-9 items-center justify-center rounded-full transition ${
+                      viewMode === mode
+                        ? "bg-foreground text-background"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                  </button>
+                ))}
               </div>
             )}
           </div>
@@ -977,10 +1023,24 @@ function Presenter() {
                 aria-label="Slide size"
               />
             )}
-            {/* The band, in both modes: turned on and off while presenting.
-                Placeholder styling. Before going live it opens Go live. */}
+            {/* The band, in every view: turned on and off while presenting,
+                the band link's share button to its left. Placeholder styling.
+                Before going live both open Go live. */}
             {isSignedIn && activeGathering && (
               <div className="mr-3 flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isLiveNow(activeGathering)) return setShowGoLiveDialog(true);
+                    setShareOnBand(true);
+                    setShowShareDialog(true);
+                  }}
+                  className="pill flex h-10 w-10 items-center justify-center transition hover:bg-foreground hover:text-background"
+                  title="Share band link"
+                  aria-label="Share band link"
+                >
+                  <Share2 className="h-4 w-4" />
+                </button>
                 <span className="mono text-[10px] uppercase tracking-wider">Band</span>
                 <BandSwitch
                   onGoLive={
@@ -1039,7 +1099,7 @@ function Presenter() {
 
       <div
         className={`grid flex-1 gap-0 ${
-          effectiveViewMode === "mobile"
+          effectiveViewMode !== "slides"
             ? sidebarOpen
               ? "md:grid-cols-[240px_1fr]"
               : "md:grid-cols-[1fr]"
@@ -1250,7 +1310,7 @@ function Presenter() {
                     // The blue "live" outline is a slides-mode cue; the mobile
                     // preview has its own current-tab indication, so suppress it
                     // there.
-                    const isLive = id === live.setId && effectiveViewMode !== "mobile";
+                    const isLive = id === live.setId && effectiveViewMode === "slides";
                     const inGathering = !!activeGathering;
                     // Identify rows by POSITION, not set id: a set can recur in a
                     // gathering, so id-based reorder would move the wrong copy.
@@ -1358,12 +1418,35 @@ function Presenter() {
         {/* Main */}
         <main
           className={`p-6 ${
-            effectiveViewMode === "mobile"
+            effectiveViewMode !== "slides"
               ? "h-[calc(100vh-73px)] overflow-hidden"
               : "overflow-auto"
           }`}
         >
-          {effectiveViewMode === "mobile" ? (
+          {effectiveViewMode === "band" ? (
+            <div className="relative h-full">
+              {phonePreviewSets.length === 0 ? (
+                <div className="mono absolute inset-0 flex items-center justify-center text-xs uppercase tracking-wider text-muted-foreground">
+                  Gathering is empty. Add a set to preview the band view.
+                </div>
+              ) : (
+                <BandViewFrame previewOnly={bandPreviewOnly}>
+                  <BandView
+                    setIds={activeGathering?.setIds ?? NO_BAND_IDS}
+                    run={bandRun}
+                    liveAt={bandLiveAt}
+                    arranged={arrangeBySet}
+                    hidden={hiddenBySet}
+                    go={bandGo}
+                    prev={stepRun(bandRun, bandLiveAt, -1)}
+                    next={stepRun(bandRun, bandLiveAt, 1)}
+                    slug={share.slug ?? ""}
+                    onBrowseSet={setActiveSetId}
+                  />
+                </BandViewFrame>
+              )}
+            </div>
+          ) : effectiveViewMode === "mobile" ? (
             <div className="relative h-full">
               {phonePreviewSets.length === 0 ? (
                 <div className="mono absolute inset-0 flex items-center justify-center text-xs uppercase tracking-wider text-muted-foreground">
@@ -1780,8 +1863,10 @@ function Presenter() {
           if (!open) {
             setShowShareDialog(false);
             setShowGoLiveDialog(false);
+            setShareOnBand(false);
           }
         }}
+        openOnBand={shareOnBand}
         // The presenter has its own phone preview: Go live and Share here
         // leave it out.
         showPreview={false}
@@ -1806,7 +1891,18 @@ function Presenter() {
             : isLiveNow(activeGathering)
         }
         band={
-          isLiveNow(activeGathering) && share.slug ? <BandControls slug={share.slug} /> : undefined
+          isLiveNow(activeGathering) && share.slug
+            ? {
+                control: (
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="mono text-[10px] uppercase tracking-wider">Band</span>
+                    <BandSwitch />
+                  </div>
+                ),
+                on: bandOn,
+                url: bandUrl,
+              }
+            : undefined
         }
         slug={share.slug}
         onSlugSave={
