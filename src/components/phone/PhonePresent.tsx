@@ -480,7 +480,7 @@ function LocalPresent({ gatheringId, slug }: { gatheringId: string; slug?: strin
   );
 }
 
-function RemoteView({ gatheringId, slug }: { gatheringId: string; slug: string }) {
+export function RemoteView({ gatheringId, slug }: { gatheringId: string; slug: string }) {
   const status = useRemote((s) => s.status);
   // The last screen closing goes back to the link page.
   const showControls = status === "connected";
@@ -499,8 +499,36 @@ function RemoteView({ gatheringId, slug }: { gatheringId: string; slug: string }
     // Connected, the remote fills the screen itself and its Controls /
     // Settings tabs take the bottom bar's place.
     <PhoneScreen tab={showControls ? undefined : "present"} header={header} scroll={!showControls}>
-      {showControls ? <Deck gatheringId={gatheringId} slug={slug} /> : <ScreenLink slug={slug} />}
+      {showControls ? (
+        <Deck gatheringId={gatheringId} slug={slug} />
+      ) : status === "connecting" ? (
+        // Until the room says whether something already shows the slides (a
+        // desktop presenter), the link page would only flash up.
+        <RemoteConnecting />
+      ) : (
+        <ScreenLink slug={slug} />
+      )}
     </PhoneScreen>
+  );
+}
+
+/** Placeholder (design pass): the room hasn't answered yet. */
+function RemoteConnecting() {
+  return (
+    <div className="flex h-full flex-col px-6 pb-6 pt-[env(safe-area-inset-top,0px)]">
+      <div className="flex flex-1 flex-col items-center justify-center">
+        <p role="status" className="mono text-sm uppercase tracking-wider text-muted-foreground">
+          Connecting
+        </p>
+        <button
+          type="button"
+          onClick={() => useRemote.getState().stop()}
+          className="mono mt-8 w-full rounded-full border border-[var(--brand-red)] py-3 text-xs uppercase tracking-wider text-[var(--brand-red)] transition active:bg-[var(--brand-red)] active:text-[var(--brand-white)]"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
 
