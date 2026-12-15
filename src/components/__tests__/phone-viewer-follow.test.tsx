@@ -284,6 +284,74 @@ describe("PhoneViewer following the live slide", () => {
     expect(live()).toContain("Amazing");
   });
 
+  const pick = async (label: string, item: string) => {
+    const trigger = [...host.querySelectorAll<HTMLElement>("button")].find(
+      (b) => b.getAttribute("aria-label") === label || b.textContent === label,
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    const choice = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (m) => m.textContent === item,
+    )!;
+    await act(async () => choice.click());
+  };
+  const reload = (el: ReactElement) => {
+    act(() => root.unmount());
+    root = createRoot(host);
+    show(el);
+  };
+
+  it("brings back a musician's key, numbers and capo for each song after a reload", async () => {
+    const sets = [song, { ...song, id: "other", title: "Other Song" }];
+    follow(sets, { setId: "song", slideId: "v1" });
+    await pick("G", "A");
+    await pick("Capo", "2 · G shapes");
+    act(() => tab("Other Song").click());
+    act(() => tab("numbers").click());
+    reload(<PhoneViewer sets={sets} live={{ setId: "song", slideId: "v1" }} prefsScope="band" />);
+    expect(tab("A")).toBeDefined();
+    expect(host.querySelector('button[aria-label="Capo"]')?.textContent).toBe("2");
+    // A in G shapes: the G chord reads G again.
+    expect(live()).toMatch(/^G/);
+    act(() => tab("Other Song").click());
+    expect(host.querySelector('button[aria-label="Capo"]')).toBeNull();
+    expect(host.textContent).toContain("1");
+  });
+
+  it("brings back a musician's languages, and lets go of ones the song lost", () => {
+    follow([multilang], { setId: "ml", slideId: "m1" });
+    act(() => host.querySelector<HTMLElement>('button[aria-pressed="false"]')!.click());
+    reload(
+      <PhoneViewer sets={[multilang]} live={{ setId: "ml", slideId: "m1" }} prefsScope="band" />,
+    );
+    expect(live()).toContain("Señor");
+    expect(live()).toContain("Oh Lord");
+    // The leader took Spanish out and the musician had only chosen it.
+    localStorage.setItem("phyto-band-songs", JSON.stringify({ ml: { langs: ["es"], at: 1 } }));
+    const english = { ...multilang, langs: ["en"] };
+    reload(
+      <PhoneViewer sets={[english]} live={{ setId: "ml", slideId: "m1" }} prefsScope="band" />,
+    );
+    expect(live()).toContain("Oh Lord");
+  });
+
+  it("keeps nothing for the gathering link", async () => {
+    const link = (
+      <PhoneViewer
+        sets={[song]}
+        prefs={{ isDark: true, fontSize: 1, fontFamily: "sans", showChords: true }}
+      />
+    );
+    show(link);
+    await pick("G", "A");
+    expect(tab("A")).toBeDefined();
+    expect(localStorage.getItem("phyto-band-songs")).toBeNull();
+    reload(link);
+    expect(tab("G")).toBeDefined();
+    expect(tab("A")).toBeUndefined();
+  });
+
   it("shows chords by default and keeps the band's choices apart from the link's", () => {
     follow([song], { setId: "song", slideId: "v1" });
     expect(localStorage.getItem("phyto-band-chords")).toBe("true");

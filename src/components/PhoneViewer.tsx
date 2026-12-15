@@ -29,6 +29,8 @@ import {
   loadPrefs,
   centeredTabScroll,
   livePosition,
+  loadSongChoices,
+  saveSongChoices,
   phoneQrColors,
   phoneQrUrl,
   phoneSetForLangs,
@@ -204,7 +206,16 @@ export function PhoneViewer({
   };
   // A viewer's own transpose/letters-numbers/capo choice, kept per set so
   // flipping between tabs and back doesn't lose it. Deliberately not persisted.
-  const [chordOverrides, setChordOverrides] = useState<Record<string, ChordOverride>>({});
+  // The band keeps them, per song, on the musician's device.
+  const rememberChoices = prefsScope === "band" && !onChordChange;
+  const [saved] = useState(() => (rememberChoices ? loadSongChoices() : {}));
+  const [chordOverrides, setChordOverrides] = useState<Record<string, ChordOverride>>(() =>
+    Object.fromEntries(
+      Object.entries(saved).flatMap(([id, c]) =>
+        c.key && c.display ? [[id, { key: c.key, display: c.display, capo: c.capo }]] : [],
+      ),
+    ),
+  );
   const menuRef = useRef<HTMLDivElement>(null);
   const tabBarRef = useRef<HTMLDivElement>(null);
   // The set's words scroll on their own; a new set starts at its top.
@@ -387,15 +398,32 @@ export function PhoneViewer({
 
   // Multilanguage songs: this phone's own choice of languages, per song, for
   // this visit. Until it picks, it reads what the leader shows.
-  const [langChoice, setLangChoice] = useState<Record<string, string[]>>({});
+  const [langChoice, setLangChoice] = useState<Record<string, string[]>>(() =>
+    Object.fromEntries(
+      Object.entries(saved).flatMap(([id, c]) => (c.langs?.length ? [[id, c.langs]] : [])),
+    ),
+  );
+  useEffect(() => {
+    if (!rememberChoices) return;
+    const ids = new Set([...Object.keys(chordOverrides), ...Object.keys(langChoice)]);
+    saveSongChoices(
+      Object.fromEntries(
+        [...ids].map((id) => [id, { ...chordOverrides[id], langs: langChoice[id] }]),
+      ),
+    );
+  }, [rememberChoices, chordOverrides, langChoice]);
   const activeLangs = activeSet?.langs ?? [];
-  const activeChosen = activeSet
-    ? (langChoice[activeSet.id] ??
-      (shownLangs(
-        activeLangs as LangCode[],
-        activeSet.langsShown as LangCode[] | undefined,
-      ) as string[]))
-    : [];
+  // A remembered choice only counts the languages the song still has.
+  const savedLangs = (activeSet && langChoice[activeSet.id]) || [];
+  const keptLangs = savedLangs.filter((l) => activeLangs.includes(l));
+  const activeChosen = !activeSet
+    ? []
+    : keptLangs.length
+      ? keptLangs
+      : (shownLangs(
+          activeLangs as LangCode[],
+          activeSet.langsShown as LangCode[] | undefined,
+        ) as string[]);
   const toggleLang = (code: string) => {
     if (!activeSet) return;
     const on = activeChosen.includes(code);
