@@ -69,9 +69,16 @@ function parseChord(token: string): ParsedChord | null {
   return { root: m[1], quality: m[2] ?? "", bass: m[3] || undefined };
 }
 
-/** True when the text inside a pair of brackets is a chord rather than a lyric aside. */
+/** "No chord": the band stops and the voices carry on. It sits in a chord row
+ *  like any chord, so it is stored and shown as one, but it has no root:
+ *  `parseChord` doesn't know it, which is what leaves it alone when a song is
+ *  transposed, numbered or has its key guessed. */
+const NO_CHORD_RE = /^(?:N\.?C\.?|N\/C)$/;
+
+/** True when the text inside a pair of brackets is a chord (or the "N.C." that
+ *  stands in for one) rather than a lyric aside. */
 export function isChordToken(token: string): boolean {
-  return parseChord(token) !== null;
+  return parseChord(token) !== null || NO_CHORD_RE.test(token);
 }
 
 function pitchOf(note: string): number | null {
@@ -564,6 +571,19 @@ export function isChordOnlyLine(line: string): boolean {
   return chords.length > 0 && text === "";
 }
 
+/**
+ * True when a song slide holds chords and nothing else: an intro, turnaround
+ * or outro written as instrumental lines. Every projected surface strips
+ * chords, so it would go up as a blank screen; presenting steps over it and
+ * exports leave it out. It stays in the song itself, which is what keeps it
+ * on the band's phone view.
+ */
+export function isInstrumentalSlide(slide: { kind?: string; lines?: string[] }): boolean {
+  if (slide.kind !== "lyric") return false;
+  const lines = (slide.lines ?? []).map((l) => l.trim()).filter(Boolean);
+  return lines.length > 0 && lines.every(isChordOnlyLine);
+}
+
 /** True when any line of a song carries at least one chord. */
 export function hasChords(text: string): boolean {
   return text.split("\n").some((line) => parseChordLine(line).chords.length > 0);
@@ -750,6 +770,21 @@ interface RowLayoutLine {
 }
 
 /**
+ * A chord row stored as if it were a lyric, from before "N.C." was read as a
+ * chord. It belongs to the lyric under it, so it gets no separating blank: the
+ * next edit then reads the two as a pair and puts the chords where they go.
+ */
+function isStrayNoChordRow(stored: string): boolean {
+  return (
+    parseRawChordLine(stored).chords.length === 0 &&
+    stored
+      .trim()
+      .split(/\s+/)
+      .some((t) => NO_CHORD_RE.test(t))
+  );
+}
+
+/**
  * The one place that walks stored lyrics into box lines. `inlineToChordRows`
  * is a thin wrapper over this; `insertChordAtBoxOffset` needs the same walk to
  * map a caret position in the box back to a (stored line, column) — building
@@ -769,7 +804,12 @@ function buildChordRowLayout(lyrics: string, render: (chord: string) => string):
     }
     // A lone row followed by a lyric would be read back as that lyric's chords,
     // so a blank line keeps the instrumental break separate.
-    if (rendered.length === 1 && rendered[0].trim() !== "" && isChordRow(rendered[0])) {
+    if (
+      rendered.length === 1 &&
+      rendered[0].trim() !== "" &&
+      isChordRow(rendered[0]) &&
+      !isStrayNoChordRow(storedLines[i])
+    ) {
       const next = storedLines[i + 1];
       if (next !== undefined && next.trim() !== "")
         out.push({ text: "", storedLine: null, kind: "blank" });
@@ -1188,6 +1228,42 @@ export function readChordRows(box: string, previous: string, opts: ChordRowOpts 
 }
 
 /**
+ * The chords on a line of a one-chord-per-line stream, or null when the line
+ * isn't one. Like `isChordRow`, plus a chord in round brackets — how these
+ * sites mark an optional or passing chord, "(Ab)". The brackets are dropped:
+ * the inline format already spends them on every chord, so there is no way to
+ * keep "optional" apart, and leaving them on would read as a lyric.
+ */
+function streamChords(line: string, opts: { numbers?: boolean } = {}): string[] | null {
+  const tokens = line.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+  const ok = (t: string) => isChordToken(t) || (opts.numbers === true && isNumberToken(t));
+  const chords = tokens.map((t) => {
+    const bare = /^\((.+)\)$/.exec(t)?.[1] ?? t;
+    return ok(bare) ? bare : null;
+  });
+  return chords.every((c) => c !== null) ? (chords as string[]) : null;
+}
+
+/**
+ * The chords in a bar-notation line — "|G ///|Bm ///|", the way charts write
+ * an intro or turnaround — or null when the line isn't one. The slashes are
+ * beat marks, not chords, so they are dropped; what's left must be nothing
+ * but chords, and there must be at least one bar line, so a lyric that
+ * happens to hold a "/" is never mistaken for one.
+ */
+export function barLineChords(line: string, opts: { numbers?: boolean } = {}): string[] | null {
+  const t = line.trim();
+  if (!t.includes("|")) return null;
+  const tokens = t
+    .split(/[|\s]+/)
+    .filter((tok) => tok !== "" && !/^[/%.]+$/.test(tok) && !/^x\d+$/i.test(tok));
+  if (tokens.length === 0) return null;
+  const ok = (tok: string) => isChordToken(tok) || (opts.numbers === true && isNumberToken(tok));
+  return tokens.every(ok) ? tokens : null;
+}
+
+/**
  * Whether the text uses the one-chord-per-line layout that WorshipTogether,
  * SongSelect and similar sites produce when copied: each chord on its own line
  * with the lyric split into runs around it.
@@ -1205,14 +1281,23 @@ export function looksLikeChordStream(text: string, opts: { numbers?: boolean } =
   let hits = 0;
   for (let i = 1; i < lines.length; i++) {
     const prev = lines[i - 1];
-    if (!isChordRow(lines[i], opts)) continue;
-    if (prev.trim() !== "" && !isChordRow(prev, opts) && /\s$/.test(prev)) hits++;
+    if (!streamChords(lines[i], opts)) continue;
+    if (prev.trim() !== "" && !streamChords(prev, opts) && /\s$/.test(prev)) hits++;
   }
   return hits >= 2;
 }
 
 /**
  * Fold the one-chord-per-line layout into the inline bracket format.
+ *
+ * Where a lyric line breaks is the hard part. WorshipTogether says it
+ * outright: the chord that opens a line is copied indented (" G "), and one
+ * inside a line is not ("G "); a line that opens on a lyric gets an indented
+ * blank ("  ") in the chord's place. When a paste shows both kinds of chord,
+ * that indent is trusted. Otherwise the fallback is the run before the chord:
+ * a trailing space means the chord sits inside the line. The fallback gets
+ * mid-word chords wrong — "ho-" + G + "ly" has no space anywhere, so it read
+ * as two lines — which is why the indent wins whenever it's there.
  *
  * A number stream carries no key of its own, so `key` picks what the pasted
  * degrees are interpreted relative to — every stored chord is always a
@@ -1229,11 +1314,20 @@ export function chordStreamToInline(
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const out: string[] = [];
   let buf = "";
+  // Whether buf holds any lyric yet, or only the chords that open the line.
+  let lyricStarted = false;
+
+  const indented = (raw: string) => /^\s/.test(raw);
+  const chordRows = lines.filter((l) => streamChords(l, opts));
+  const trustIndent = chordRows.some(indented) && chordRows.some((l) => !indented(l));
 
   const flush = () => {
-    const line = buf.replace(/\s+$/, "");
+    // "ho-" + G + "ly" is one word the site split to hang a chord on; the
+    // hyphen is a chart artefact that would otherwise be projected.
+    const line = buf.replace(/\s+$/, "").replace(/(\p{L})-((?:\([^()]*\))+)(?=\p{L})/gu, "$1$2");
     if (line) out.push(line);
     buf = "";
+    lyricStarted = false;
   };
 
   for (const raw of lines) {
@@ -1241,14 +1335,19 @@ export function chordStreamToInline(
       flush();
       continue;
     }
-    if (isChordRow(raw, opts)) {
-      // The run before this one ended cleanly, so the chord opens a new line.
-      if (buf !== "" && !/\s$/.test(buf)) flush();
-      buf += raw
-        .trim()
-        .split(/\s+/)
-        .map((c) => `(${toChord(c)})`)
-        .join("");
+    const bars = barLineChords(raw, opts);
+    if (bars) {
+      // An intro or turnaround: an instrumental line of its own, which
+      // projects nothing but keeps the chords for the band.
+      flush();
+      out.push(bars.map((c) => `(${toChord(c)})`).join(" "));
+      continue;
+    }
+    const chords = streamChords(raw, opts);
+    if (chords) {
+      const opensLine = trustIndent ? indented(raw) : buf !== "" && !/\s$/.test(buf);
+      if (opensLine) flush();
+      buf += chords.map((c) => `(${toChord(c)})`).join("");
       continue;
     }
     const labelled = bracketSectionLabel(raw);
@@ -1257,7 +1356,9 @@ export function chordStreamToInline(
       out.push(labelled);
       continue;
     }
-    buf += raw;
+    // A line's first lyric run can carry the indent the site set it with.
+    buf += lyricStarted ? raw : raw.replace(/^\s+/, "");
+    lyricStarted = true;
   }
   flush();
   return out.join("\n");
@@ -1367,18 +1468,98 @@ export function looksLikeNumberChordStream(text: string): boolean {
   return !looksLikeChordStream(text) && looksLikeChordStream(text, { numbers: true });
 }
 
+/** How a chart says "play it again": x3, 3x, ×3, 3 times, bracketed or not. */
+const REPEAT = String.raw`[([]?\s*(?:[x×]\s*\d{1,2}|\d{1,2}\s*(?:[x×]|times))\s*[)\]]?`;
+const ENDING_REPEAT_RE = new RegExp(String.raw`\s+${REPEAT}[\s.:]*$`, "i");
+const OPENING_REPEAT_RE = new RegExp(String.raw`^${REPEAT}(?=$|[\s,.:;-])`, "i");
+
+/** A bracketed label naming a part of a song: "Chorus", "Final Chorus 2". */
+const SECTION_WORD_RE =
+  /\b(intro|verse|(pre[-\s]?|post[-\s]?)?chorus|bridge|outro|tag|interlude|refrain|instrumental|ending|vamp|turnaround|solo|hook|coda)\b/i;
+
+/**
+ * Drop the marks tab sites hang on a chord row, which otherwise stop the row
+ * reading as chords and put it on the slide: an asterisk ("G*", a footnote
+ * such as "strum once") and a repeat at its end ("G D x2"). Only on a line
+ * that is nothing but chords without them, or on a ChordPro "[G*]", so the
+ * same marks in a lyric stay. An asterisk becomes a space, because the columns
+ * of a chord row say which word its chords sit over.
+ */
+function dropChordMarks(line: string): string {
+  const bare = line
+    .replace(/(?<=[^\s|*])\*+(?=[\s|)]|$)/g, (stars) => " ".repeat(stars.length))
+    .replace(ENDING_REPEAT_RE, "");
+  if (isChordRow(bare) || streamChords(bare) || barLineChords(bare)) return bare;
+  return line.replace(/\[([^\][*]+)\*+\]/g, (whole, token: string) =>
+    isChordToken(token) ? `[${token}]` : whole,
+  );
+}
+
+/**
+ * Leave a section label alone on its line. Anything after it ("[Chorus] x3",
+ * "[Bridge] softly") stops the line reading as a label, so the whole of it
+ * would be projected. Notes to the band are dropped; chords ("[Intro] G D Em")
+ * and what looks like a line of the song (four words or more) are real
+ * content and move to a line of their own.
+ */
+function cleanSectionLabel(line: string): string {
+  const bracketed = /^\s*\[([^\][]+)\](.*)$/.exec(line);
+  if (!bracketed) {
+    // Without brackets only a repeat is certain to be a note: "Chorus of
+    // angels" is a lyric.
+    const name = line.trim().replace(ENDING_REPEAT_RE, "");
+    return name !== line.trim() && SECTION_RE.test(name) ? `[${name}]` : line;
+  }
+  const name = bracketed[1].trim().replace(ENDING_REPEAT_RE, "");
+  // "[G]Angels": a ChordPro chord, not a label.
+  if (isChordToken(name)) return line;
+  const rest = bracketed[2].replace(/^[\s:]+/, "").trim();
+  const repeat = OPENING_REPEAT_RE.test(rest);
+  if (!SECTION_WORD_RE.test(name)) {
+    return repeat && rest.replace(OPENING_REPEAT_RE, "") === "" ? `[${name}]` : line;
+  }
+  const label = `[${name}]`;
+  if (!rest) return name === bracketed[1].trim() ? line : label;
+  const chords = dropChordMarks(rest);
+  // The blank line keeps the chords off whatever comes next.
+  if (isChordRow(chords) || barLineChords(chords)) return `${label}\n${chords}\n`;
+  const note = repeat || /^\(.*\)$/.test(rest) || rest.split(/\s+/).length < 4;
+  return note ? label : `${label}\n${rest}`;
+}
+
+/** A paste with the notes on its section labels gone (see cleanSectionLabel);
+ *  the same string when there are none. */
+export function cleanSectionLabels(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const cleaned = lines.map(cleanSectionLabel);
+  return cleaned.some((l, i) => l !== lines[i]) ? cleaned.join("\n") : text;
+}
+
 /**
  * Fold any recognised chord-sheet layout into the inline bracket format, so the
  * rest of the app only ever deals with one representation. Text that isn't
  * chord-shaped comes back untouched, making this safe to run over any paste.
  */
-export function normaliseChordSheet(text: string): string {
+export function normaliseChordSheet(pasted: string): string {
+  const text = cleanSectionLabels(pasted).split(/\r?\n/).map(dropChordMarks).join("\n");
   if (looksLikeChordPro(text)) return chordProToInline(text);
   if (looksLikeChordStream(text)) return chordStreamToInline(text);
   if (looksLikeNumberChordStream(text))
     return chordStreamToInline(text, { numbers: true, key: "C" });
-  if (looksLikeChordSheet(text)) return chordRowsToInline(text);
-  return text;
+  if (looksLikeChordSheet(text)) {
+    // Bar-notation lines ("|G ///|C ///|") become instrumental lines first;
+    // chordRowsToInline would otherwise keep them as a lyric and project them.
+    const barred = text
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((line) => {
+        const bars = barLineChords(line);
+        return bars ? bars.map((c) => `(${c})`).join(" ") : line;
+      })
+      .join("\n");
+    return chordRowsToInline(barred);
+  }
+  return pasted;
 }
 
 /**

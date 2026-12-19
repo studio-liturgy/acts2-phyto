@@ -5,6 +5,7 @@
 // gathering-export-render.tsx.
 
 import { arrangedSequence, effectiveArrangement } from "./arrangements";
+import { isInstrumentalSlide } from "./chords";
 import { hiddenSlideIds } from "./sections";
 import type { Gathering, Set as PhytoSet, SetTemplate, Slide } from "./types";
 import { visibleVersions } from "./versions";
@@ -42,7 +43,8 @@ export function templateForSet(
 
 /** A set's slides in the order the presenter plays them: an arranged song
  *  follows its arrangement (repeats included), anything else its written
- *  order minus sections hidden with the eye. */
+ *  order minus sections hidden with the eye. Chord-only slides are left out,
+ *  as presenting steps over them: they'd only export as blank pages. */
 export function playedSlides(set: PhytoSet, ctx: ExportContext): Slide[] {
   const hidden = ctx.hidden[set.id] ?? [];
   if (ctx.arrangementsOn && set.kind === "song") {
@@ -50,14 +52,15 @@ export function playedSlides(set: PhytoSet, ctx: ExportContext): Slide[] {
     const byId = new Map(set.slides.map((s) => [s.id, s]));
     return arrangedSequence(set.slides, arrangement)
       .map((p) => byId.get(p.slideId))
-      .filter((s): s is Slide => !!s);
+      .filter((s): s is Slide => !!s && !isInstrumentalSlide(s));
   }
   const hiddenIds = hiddenSlideIds(set.slides, hidden);
-  return set.slides.filter((s) => !hiddenIds.has(s.id));
+  return set.slides.filter((s) => !hiddenIds.has(s.id) && !isInstrumentalSlide(s));
 }
 
 /** One set's slides for the set editor's export: every slide as written
- *  (hidden sections and arrangements belong to a gathering, not the set). */
+ *  (hidden sections and arrangements belong to a gathering, not the set),
+ *  bar the chord-only ones, which would export blank. */
 export function setExportSlides(
   set: PhytoSet,
   songTemplate: SetTemplate | undefined,
@@ -65,7 +68,9 @@ export function setExportSlides(
 ): ExportSlide[] {
   const template = templateForSet(set, songTemplate, scriptureTemplate);
   const versions = visibleVersions(set);
-  return set.slides.map((slide) => ({ setId: set.id, slide, template, versions }));
+  return set.slides
+    .filter((slide) => !isInstrumentalSlide(slide))
+    .map((slide) => ({ setId: set.id, slide, template, versions }));
 }
 
 /** Every slide of the gathering, in run order, with what it's drawn with.

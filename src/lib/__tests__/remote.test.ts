@@ -118,6 +118,16 @@ describe("gathering run", () => {
     expect(run.map((p) => p.slideId)).toEqual(["c"]);
   });
 
+  it("leaves out chord-only slides, which would project blank", () => {
+    const withIntro = {
+      s1: song("s1", [
+        { id: "i", kind: "lyric", section: "Intro", lines: ["(G) (Bm) (G) (Bm)"] },
+        { id: "v", kind: "lyric", section: "Verse", lines: ["(G)Holy, holy, (D/F#)ho(G)ly"] },
+      ]),
+    };
+    expect(gatheringRun(["s1"], withIntro).map((p) => p.slideId)).toEqual(["v"]);
+  });
+
   it("finds the live slide, repeats included", () => {
     const run = gatheringRun(["s1", "s2"], sets, { s1: ["Verse#0", "Chorus#0", "Chorus#0"] });
     expect(runIndex(run, { setId: "s1", slideId: "c", slideOcc: 1 })).toBe(2);

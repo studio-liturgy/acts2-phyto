@@ -1,9 +1,11 @@
 // Present from a phone (n133): the gathering as one run of slides, the way
 // the remote steps through it. Each set plays in its arranged order (the
 // gathering's arrangements and hidden sections, as the presenter and the
-// phone views use), sets one after another.
+// phone views use), sets one after another. A chord-only slide is left out:
+// it would project blank, so the presenter's keys step over it too.
 
 import { arrangedEntries, effectiveArrangement } from "./arrangements";
+import { isInstrumentalSlide } from "./chords";
 import type { Set as PhytoSet } from "./types";
 
 export interface RunPos {
@@ -43,6 +45,7 @@ export function gatheringRun(
         if (!slide.id) continue;
         const n = occ.get(slide.id) ?? 0;
         occ.set(slide.id, n + 1);
+        if (isInstrumentalSlide(slide)) continue;
         out.push({
           setId,
           slideId: slide.id,
