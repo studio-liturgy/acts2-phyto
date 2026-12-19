@@ -195,7 +195,10 @@ export function ShareGatheringDialog({
   // gets the single-column dialog for everything.
   const twoPanel = liveView && showPreview && !phone;
   // Full width (his rule): no text-pretty, which left a gap on the right.
-  const NOTE = "mono w-full text-[10px] uppercase leading-snug tracking-wider text-foreground/80";
+  // No width here: the single-column note sets its own (w-0 min-w-full), and a
+  // second width class beside it would win by CSS order and widen the dialog.
+  const NOTE_TEXT = "mono text-[10px] uppercase leading-snug tracking-wider text-foreground/80";
+  const NOTE = `${NOTE_TEXT} w-full`;
   const STAYS_LIVE =
     "This gathering will stay live until you end it or go live on another one. If it's left running, it ends on its own after 14 days.";
   const swatch = (selected: boolean): React.CSSProperties => ({
@@ -596,7 +599,7 @@ export function ShareGatheringDialog({
             </div>
           )}
           {/* Wraps to the content's width rather than widening the dialog. */}
-          <p className={`${NOTE} mt-8 w-0 min-w-full`}>
+          <p className={`${NOTE_TEXT} mt-8 w-0 min-w-full`}>
             {liveView
               ? STAYS_LIVE
               : "Whatever gathering goes live will be accessible at this link."}
