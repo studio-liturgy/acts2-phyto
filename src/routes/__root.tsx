@@ -39,6 +39,7 @@ import { SignedOutDialog } from "@/components/SignedOutDialog";
 import { getSession, isTesterEmail, signOut } from "@/lib/auth";
 import type { Session } from "@supabase/supabase-js";
 import {
+  isFollowPath,
   isOpenOnTest,
   isViewerPath,
   readVerifiedTester,
@@ -383,12 +384,13 @@ function RootComponent() {
   const [phoneScreen, setPhoneScreen] = useState(false);
   useEffect(() => setPhoneScreen(isPhoneScreen()), []);
   // The app's launch animation: once per launch, never on the TV screen
-  // (/output) or a /screen window, which load in the app's web view too.
+  // (/output), a /screen window or a /band page, which load in the app's web
+  // view too.
   const [launch, setLaunch] = useState(false);
   useEffect(() => {
     setNativeApp(isNativeApp());
     registerAppServiceWorker();
-    const tv = pathname === "/output" || pathname.startsWith("/screen/");
+    const tv = isFollowPath(pathname);
     let storage: Storage | null = null;
     try {
       storage = window.sessionStorage;
@@ -409,7 +411,7 @@ function RootComponent() {
   // the TV screen's own web view leaves that to the phone.
   useEffect(() => {
     if (!nativePlatformFromUA(navigator.userAgent)) return;
-    if (pathname === "/output" || pathname.startsWith("/screen/")) return;
+    if (isFollowPath(pathname)) return;
     return watchLibraryPictures();
     // Only on the first load of the page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -814,7 +816,7 @@ function RootComponent() {
       <SignedOutDialog />
       {TESTERS_ONLY && <TestersOnlyDialog open={notTester} onOpenChange={setNotTester} />}
       <Dialog
-        open={pathname !== "/output" && !pathname.startsWith("/screen/") && syncDiff !== null}
+        open={!isFollowPath(pathname) && syncDiff !== null}
         onOpenChange={(open) => {
           if (!open && !applying) closeSyncDialog();
         }}

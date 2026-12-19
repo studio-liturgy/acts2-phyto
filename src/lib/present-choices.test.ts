@@ -25,22 +25,25 @@ describe("canAddGathering", () => {
 });
 
 describe("presentChoices", () => {
-  it("offers both in the app, signed in and live", () => {
+  it("offers all three in the app, signed in and live", () => {
     expect(presentChoices({ nativeApp: true, signedIn: true, live: true })).toEqual({
       present: true,
       remote: true,
+      band: true,
     });
   });
-  it("hides Remote without an account", () => {
+  it("hides Remote and Band without an account", () => {
     expect(presentChoices({ nativeApp: true, signedIn: false, live: false })).toEqual({
       present: true,
       remote: false,
+      band: false,
     });
   });
-  it("keeps the browser to Remote", () => {
+  it("keeps the browser to Remote and Band", () => {
     expect(presentChoices({ nativeApp: false, signedIn: true, live: true })).toEqual({
       present: false,
       remote: true,
+      band: true,
     });
   });
 });

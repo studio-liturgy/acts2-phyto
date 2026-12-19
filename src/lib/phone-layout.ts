@@ -59,12 +59,15 @@ export function presentTabShown(
 }
 
 /** The Present tab's circles: Present (this device) only in the app; Remote
- *  only signed in with a gathering live (the screen link is the account's). */
+ *  and Band only signed in with a gathering live (the screen link and the
+ *  band link are the account's). */
 export function presentChoices(opts: { nativeApp: boolean; signedIn: boolean; live: boolean }): {
   present: boolean;
   remote: boolean;
+  band: boolean;
 } {
-  return { present: opts.nativeApp, remote: opts.signedIn && opts.live };
+  const room = opts.signedIn && opts.live;
+  return { present: opts.nativeApp, remote: room, band: room };
 }
 
 /** The gathering the Present tab drives: the first live one in the list. */

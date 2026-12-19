@@ -11,6 +11,7 @@ import {
   removeEntry,
   sectionOptions,
   stepArranged,
+  stepInSet,
   type ArrangedPos,
 } from "../arrangements";
 
@@ -154,5 +155,38 @@ describe("editing", () => {
       "Bridge",
     ]);
     expect(sectionOptions([{ id: "x", kind: "lyric" }])[0].label).toBe("Untitled");
+  });
+});
+
+describe("stepInSet (the desktop presenter's Next / Previous)", () => {
+  it("follows the arrangement, repeats included", () => {
+    const arr = ["Chorus#0", "Verse 1#0", "Chorus#0"];
+    expect(stepInSet(slides, { slideId: "c1", occ: 0 }, 1, arr)).toEqual({
+      slideId: "v1a",
+      occ: 0,
+    });
+    expect(stepInSet(slides, { slideId: "v1b", occ: 0 }, 1, arr)).toEqual({
+      slideId: "c1",
+      occ: 1,
+    });
+    expect(stepInSet(slides, { slideId: "c1", occ: 1 }, 1, arr)).toBeNull();
+    expect(stepInSet(slides, { slideId: "c1", occ: 1 }, -1, arr)).toEqual({
+      slideId: "v1b",
+      occ: 0,
+    });
+  });
+
+  it("otherwise walks the written order, skipping hidden sections", () => {
+    const hidden = ["Verse 2#0"];
+    expect(stepInSet(slides, { slideId: "c1", occ: 0 }, 1, null, hidden)).toEqual({
+      slideId: "c2",
+      occ: 0,
+    });
+    expect(stepInSet(slides, { slideId: "c2", occ: 0 }, -1, null, hidden)).toEqual({
+      slideId: "c1",
+      occ: 0,
+    });
+    expect(stepInSet(slides, { slideId: "br", occ: 0 }, 1, null)).toBeNull();
+    expect(stepInSet(slides, { slideId: "v1a", occ: 0 }, -1, null)).toBeNull();
   });
 });

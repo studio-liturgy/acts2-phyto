@@ -28,6 +28,7 @@ import { Route as SetSetIdRouteImport } from './routes/set.$setId'
 import { Route as ScreenSlugRouteImport } from './routes/screen.$slug'
 import { Route as SShareIdRouteImport } from './routes/s.$shareId'
 import { Route as GTokenRouteImport } from './routes/g.$token'
+import { Route as BandSlugRouteImport } from './routes/band.$slug'
 import { Route as AuthWebRouteImport } from './routes/auth.web'
 import { Route as AuthCallbackRouteImport } from './routes/auth.callback'
 import { Route as ApiWebhooksStripeRouteImport } from './routes/api/webhooks/stripe'
@@ -138,6 +139,11 @@ const GTokenRoute = GTokenRouteImport.update({
   path: '/g/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const BandSlugRoute = BandSlugRouteImport.update({
+  id: '/band/$slug',
+  path: '/band/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthWebRoute = AuthWebRouteImport.update({
   id: '/auth/web',
   path: '/auth/web',
@@ -227,6 +233,7 @@ export interface FileRoutesByFullPath {
   '/welcome': typeof WelcomeRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/auth/web': typeof AuthWebRoute
+  '/band/$slug': typeof BandSlugRoute
   '/g/$token': typeof GTokenRoute
   '/s/$shareId': typeof SShareIdRoute
   '/screen/$slug': typeof ScreenSlugRoute
@@ -262,6 +269,7 @@ export interface FileRoutesByTo {
   '/welcome': typeof WelcomeRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/auth/web': typeof AuthWebRoute
+  '/band/$slug': typeof BandSlugRoute
   '/g/$token': typeof GTokenRoute
   '/s/$shareId': typeof SShareIdRoute
   '/screen/$slug': typeof ScreenSlugRoute
@@ -298,6 +306,7 @@ export interface FileRoutesById {
   '/welcome': typeof WelcomeRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/auth/web': typeof AuthWebRoute
+  '/band/$slug': typeof BandSlugRoute
   '/g/$token': typeof GTokenRoute
   '/s/$shareId': typeof SShareIdRoute
   '/screen/$slug': typeof ScreenSlugRoute
@@ -335,6 +344,7 @@ export interface FileRouteTypes {
     | '/welcome'
     | '/auth/callback'
     | '/auth/web'
+    | '/band/$slug'
     | '/g/$token'
     | '/s/$shareId'
     | '/screen/$slug'
@@ -370,6 +380,7 @@ export interface FileRouteTypes {
     | '/welcome'
     | '/auth/callback'
     | '/auth/web'
+    | '/band/$slug'
     | '/g/$token'
     | '/s/$shareId'
     | '/screen/$slug'
@@ -405,6 +416,7 @@ export interface FileRouteTypes {
     | '/welcome'
     | '/auth/callback'
     | '/auth/web'
+    | '/band/$slug'
     | '/g/$token'
     | '/s/$shareId'
     | '/screen/$slug'
@@ -441,6 +453,7 @@ export interface RootRouteChildren {
   WelcomeRoute: typeof WelcomeRoute
   AuthCallbackRoute: typeof AuthCallbackRoute
   AuthWebRoute: typeof AuthWebRoute
+  BandSlugRoute: typeof BandSlugRoute
   GTokenRoute: typeof GTokenRoute
   SShareIdRoute: typeof SShareIdRoute
   ScreenSlugRoute: typeof ScreenSlugRoute
@@ -594,6 +607,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof GTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/band/$slug': {
+      id: '/band/$slug'
+      path: '/band/$slug'
+      fullPath: '/band/$slug'
+      preLoaderRoute: typeof BandSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/auth/web': {
       id: '/auth/web'
       path: '/auth/web'
@@ -713,6 +733,7 @@ const rootRouteChildren: RootRouteChildren = {
   WelcomeRoute: WelcomeRoute,
   AuthCallbackRoute: AuthCallbackRoute,
   AuthWebRoute: AuthWebRoute,
+  BandSlugRoute: BandSlugRoute,
   GTokenRoute: GTokenRoute,
   SShareIdRoute: SShareIdRoute,
   ScreenSlugRoute: ScreenSlugRoute,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { inAppPath, TESTERS_ONLY, visitUrl } from "@/lib/testers";
 import { useNavigate } from "@tanstack/react-router";
 import { useNativeApp } from "@/hooks/use-native-app";
@@ -35,6 +35,8 @@ export function ShareGatheringDialog({
   showPreview = true,
   phone = false,
   onPresent,
+  band,
+  openOnBand = false,
 }: {
   /** The phone layout: a full-screen sheet, one column, the QR code above its
    *  colours, the phone's own share menu under the link, and End Session. */
@@ -63,6 +65,12 @@ export function ShareGatheringDialog({
   onSlugSave?: (slug: string) => Promise<SlugSaveResult>;
   /** Phone, while live: a Present button above Share link and Visit link. */
   onPresent?: () => void;
+  /** The presenter, while live: the band's switch above the QR code, and
+   *  once the band is on, a tab with the band link and its QR code beside
+   *  the gathering's. */
+  band?: { control: ReactNode; on: boolean; url: string };
+  /** Open on the band's tab (the header's band share button). */
+  openOnBand?: boolean;
 }) {
   const [step, setStep] = useState(startStep);
   // The app never says "EXP", even on the test build.
@@ -78,6 +86,16 @@ export function ShareGatheringDialog({
   useEffect(() => {
     if (open) setWentLive(false);
   }, [open]);
+  // Which link the QR code and link bar show: the band's only while it's on
+  // (asked for before then, it shows once the band goes on).
+  const [tab, setTab] = useState<"gathering" | "band">("gathering");
+  useEffect(() => {
+    if (open) setTab(openOnBand ? "band" : "gathering");
+  }, [open, openOnBand]);
+  const onBandTab = tab === "band" && !!band?.on;
+  const qrUrl = onBandTab ? band.url : shareUrl;
+  const qrFile = onBandTab ? `${gatheringName}-band-qr.png` : `${gatheringName}-qr.png`;
+  const [copiedBand, setCopiedBand] = useState(false);
   // The QR code and link appear together, once the link is known. Going live
   // holds on "Going Live..." until then (or 8 seconds, so it never sticks).
   const ready = !!shareUrl;
@@ -228,7 +246,7 @@ export function ShareGatheringDialog({
         }
       >
         <QRCodeCanvas
-          value={shareUrl || "https://phyto.live/"}
+          value={qrUrl || "https://phyto.live/"}
           size={150}
           fgColor={qrFg}
           bgColor={qrTransparent ? "transparent" : qrBg}
@@ -236,7 +254,7 @@ export function ShareGatheringDialog({
         {/* The download's source, never shown. */}
         <QRCodeCanvas
           ref={shareQrRef}
-          value={shareUrl || "https://phyto.live/"}
+          value={qrUrl || "https://phyto.live/"}
           size={1200}
           fgColor={qrFg}
           bgColor={qrTransparent ? "transparent" : qrBg}
@@ -319,7 +337,7 @@ export function ShareGatheringDialog({
         </div>
         <button
           type="button"
-          onClick={() => downloadQr(`${gatheringName}-qr.png`)}
+          onClick={() => downloadQr(qrFile)}
           className={`mono uppercase mt-2 self-center rounded-full border border-foreground px-4 py-1.5 ${phone ? "text-[10px]" : "text-xs"} tracking-wider transition hover:bg-foreground hover:text-background`}
         >
           Download PNG
@@ -405,6 +423,54 @@ export function ShareGatheringDialog({
           )}
         </div>
       )}
+    </div>
+  );
+
+  // The band link: read-only, with copy (no customizing: it's the gathering
+  // link's, under /band/).
+  const bandLinkBlock = band && (
+    <div className="flex items-center overflow-hidden rounded-full border border-foreground">
+      <span className="flex-1 truncate px-4 font-mono text-sm uppercase text-foreground">
+        {band.url}
+      </span>
+      <button
+        type="button"
+        onClick={() => {
+          navigator.clipboard.writeText(band.url);
+          setCopiedBand(true);
+          setTimeout(() => setCopiedBand(false), 2000);
+        }}
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-foreground text-background transition hover:opacity-90"
+        aria-label="Copy band link"
+      >
+        {copiedBand ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+      </button>
+    </div>
+  );
+  // Gathering / Band, once the band is on. Placeholder look and wording.
+  const tabs = band?.on && (
+    <div role="tablist" className="flex gap-2">
+      {(
+        [
+          ["gathering", "Gathering"],
+          ["band", "Band"],
+        ] as const
+      ).map(([v, label]) => (
+        <button
+          key={v}
+          type="button"
+          role="tab"
+          aria-selected={(v === "band") === onBandTab}
+          onClick={() => setTab(v)}
+          className={`mono rounded-full border border-foreground px-4 py-1.5 text-xs uppercase tracking-wider transition ${
+            (v === "band") === onBandTab
+              ? "bg-foreground text-background"
+              : "hover:bg-foreground hover:text-background"
+          }`}
+        >
+          {label}
+        </button>
+      ))}
     </div>
   );
 
@@ -594,8 +660,10 @@ export function ShareGatheringDialog({
             // As wide as the QR code and its colours, so the link bar ends
             // under the last swatch instead of running past it.
             <div className={`w-fit ${reveal}`}>
+              {band && <div className="mt-8">{band.control}</div>}
+              {tabs && <div className="mt-6">{tabs}</div>}
               <div className="mt-8">{qrBlock}</div>
-              <div className="mt-14">{linkBlock}</div>
+              <div className="mt-14">{onBandTab ? bandLinkBlock : linkBlock}</div>
             </div>
           )}
           {/* Wraps to the content's width rather than widening the dialog. */}

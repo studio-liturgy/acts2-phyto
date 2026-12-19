@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { myHandleFrom, needsWelcome, suggestDisplayName, suggestHandle } from "./profile";
+import {
+  myHandleFrom,
+  needsWelcome,
+  welcomeExempt,
+  suggestDisplayName,
+  suggestHandle,
+} from "./profile";
 import { handleProblem } from "./handle";
 
 describe("myHandleFrom", () => {
@@ -57,6 +63,7 @@ describe("needsWelcome", () => {
   it("never on live links, sign in or the screen", () => {
     expect(needsWelcome("/g/abc", true, null)).toBe(false);
     expect(needsWelcome("/screen/abc", true, null)).toBe(false);
+    expect(needsWelcome("/band/abc", true, null)).toBe(false);
     expect(needsWelcome("/login", true, null)).toBe(false);
   });
 });
@@ -65,5 +72,12 @@ describe("reserved names", () => {
   it("are blocked, except for the studio's own account", () => {
     expect(handleProblem("studioliturgy", "someone@gmail.com")).toBe("reserved");
     expect(handleProblem("studioliturgy", "Hello@StudioLiturgy.com")).toBeNull();
+  });
+});
+
+describe("welcomeExempt", () => {
+  it("the band link never asks a musician for a username", () => {
+    expect(welcomeExempt("/band/abc")).toBe(true);
+    expect(welcomeExempt("/band")).toBe(false);
   });
 });

@@ -3,9 +3,25 @@ import { QRCodeSVG } from "qrcode.react";
 import { ChordLine } from "@/components/ChordLine";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { TapRange } from "@/components/TapRange";
-import { guessKey, KEYS, stripChords, transposeLyrics, type SongChords } from "@/lib/chords";
+import {
+  capoShapeKey,
+  guessKey,
+  keyChoices,
+  keyName,
+  sameKey,
+  stripChords,
+  transposeLyrics,
+  type SongChords,
+} from "@/lib/chords";
 import { groupSlides, hiddenSlideIndices, opensSection } from "@/lib/sections";
 import { arrangedEntries, effectiveArrangement } from "@/lib/arrangements";
+import { withLead, type LeadBySet } from "@/lib/lead-chords";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { renderInline } from "@/lib/inline-format";
 import { MAX_SHOWN_LANGS, shownLangs } from "@/lib/multiling";
 import { cjkSerifStack, isLangCode, langDef, serifBaseStack, type LangCode } from "@/lib/langs";
@@ -20,6 +36,9 @@ import { ChevronDown, Pencil, Plus, X } from "lucide-react";
 import {
   loadPrefs,
   centeredTabScroll,
+  livePosition,
+  loadSongChoices,
+  saveSongChoices,
   phoneQrColors,
   phoneQrUrl,
   phoneSetForLangs,
@@ -28,8 +47,15 @@ import {
   type FontFamily,
   type PhoneSet,
   type PhoneSlide,
+  type PrefsScope,
+  type ViewerLive,
   type ViewerPrefs,
 } from "@/lib/phone-viewer";
+import { youtubePosterUrl } from "@/lib/media-preload";
+import { VideoLayer } from "@/components/SlideView";
+import type { StoreApi } from "zustand/vanilla";
+import type { LiveState } from "@/lib/types";
+import type { VideoClock } from "@/lib/video-time";
 import { moveSwipe, startSwipe, swipeStep, type SwipeTrack } from "@/lib/set-swipe";
 
 /** QR overlay fade, in and out. */
@@ -44,10 +70,16 @@ const FONT_SHORT: Record<FontFamily, { label: string; short: string }> = {
 /** Settings menu open/close animation (matches the duration-150 class). */
 const MENU_ANIM_MS = 150;
 
-// The phone gathering view, as a self-contained presentational component. Two
-// surfaces render it identically:
+/** Following: where the live slide sits once it has scrolled into place, this
+ *  share of the way down, so what was just sung stays in sight above it and
+ *  the next lines are in view below. */
+const LIVE_AT = 0.18;
+
+// The phone gathering view, as a self-contained presentational component.
+// Three surfaces render it identically:
 //   · /g/<token> — congregants, fed by Supabase rows.
 //   · the presenter's "mobile" preview — the leader, fed by local library data.
+//   · /band/<slug> — the musicians, fed by the room, following the live slide.
 // Keeping one component is what makes the preview a faithful mirror.
 
 /** One passage (a run of verses) as it reads in each shown version: its
@@ -102,6 +134,8 @@ export function PhoneViewer({
   sets,
   hiddenBySet = {},
   arrangementsBySet = {},
+  leadBySet = NO_LEAD,
+  onLeadChange,
   embedded = false,
   showSettings = true,
   activeId,
@@ -114,7 +148,27 @@ export function PhoneViewer({
   onAddSet,
   menuExtra,
   bare = false,
+  live,
+  prefsScope = "viewer",
+  video,
+  onPick,
+  qrUrl,
 }: {
+  /** Following, for the leader: a tap on a slide puts it live (its set, the
+   *  slide, and which time through an arranged song it is). */
+  onPick?: (setId: string, slideId: string, occ: number) => void;
+  /** What the menu's QR code carries, when not this page (the leader's
+   *  remote shows the band link). */
+  qrUrl?: string;
+  /** Following: the live video's play / pause, and where the one with the
+   *  sound is, so this phone plays it along, muted and in step. */
+  video?: LiveVideo;
+  /** Follow the live slide: its set opens as it goes live, and the slide is
+   *  highlighted and kept in view. Null = following, nothing live yet. Left
+   *  out, the viewer only goes where it's taken. */
+  live?: ViewerLive | null;
+  /** Whose saved display prefs to use. */
+  prefsScope?: PrefsScope;
   /** One set with no tab bar and no menu (the set editor's Phone tab). */
   bare?: boolean;
   /** The leader's own live gathering, signed in: a + after the last tab adds
@@ -129,6 +183,12 @@ export function PhoneViewer({
   /** Song arrangements (ordered section keys, repeats allowed), keyed by set
    *  id. A song with one plays in that order instead of the hiding above. */
   arrangementsBySet?: Record<string, string[]>;
+  /** The leader's key and capo per song (lib/lead-chords.ts): every song
+   *  starts on them. A viewer's own pick stays theirs until they Reset it. */
+  leadBySet?: LeadBySet;
+  /** The leader's own band views: the key and capo pickers set the leader's
+   *  key and capo for everyone (the whole map, changed), not this device's. */
+  onLeadChange?: (bySet: LeadBySet) => void;
   /** Rendered inside the presenter as a preview: fill the parent (not the whole
    *  screen) and don't touch document-level title/background. */
   embedded?: boolean;
@@ -157,8 +217,17 @@ export function PhoneViewer({
    *  toggle says. The stored toggle is left untouched for /g. */
   alwaysShowChords?: boolean;
 }) {
-  const [activeSetId, setActiveSetId] = useState<string | null>(activeId ?? sets[0]?.id ?? null);
-  const [activeTabId, setActiveTabId] = useState<string | null>(activeId ?? sets[0]?.id ?? null);
+  const following = live !== undefined;
+  const liveSetId = sets.find((s) => s.id === live?.setId)?.id ?? null;
+  // A musician (following, with nothing to tap): once they open another set
+  // or scroll away, they stay where they are until they choose to follow
+  // again. The leader's own band view, which drives, keeps following.
+  const holdsPlace = following && !onPick;
+  const [tracking, setTracking] = useState(true);
+  const onLive = following && (!holdsPlace || tracking);
+  const firstId = activeId ?? liveSetId ?? sets[0]?.id ?? null;
+  const [activeSetId, setActiveSetId] = useState<string | null>(firstId);
+  const [activeTabId, setActiveTabId] = useState<string | null>(firstId);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuClosing, setMenuClosing] = useState(false);
   const menuTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -166,18 +235,30 @@ export function PhoneViewer({
   const [qrShown, setQrShown] = useState(false);
   const qrTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Prefs are internal by default, or driven from outside when controlled.
-  const [internalPrefs, setInternalPrefs] = useState<ViewerPrefs>(loadPrefs);
+  const [internalPrefs, setInternalPrefs] = useState<ViewerPrefs>(() => loadPrefs(prefsScope));
   const prefs = controlledPrefs ?? internalPrefs;
   const setPrefs = (updater: ViewerPrefs | ((p: ViewerPrefs) => ViewerPrefs)) => {
     const next = typeof updater === "function" ? updater(prefs) : updater;
     if (onPrefsChange) onPrefsChange(next);
     else setInternalPrefs(next);
   };
-  // A viewer's own transpose/letters-numbers choice, kept per set so flipping
-  // between tabs and back doesn't lose it. Deliberately not persisted.
-  const [chordOverrides, setChordOverrides] = useState<
-    Record<string, { key: string; display: "letters" | "numbers" }>
-  >({});
+  // A viewer's own transpose/letters-numbers/capo choice, kept per set so
+  // flipping between tabs and back doesn't lose it. Deliberately not persisted.
+  // The band keeps them, per song, on the musician's device.
+  // The leader's own band views keep nothing here: their key and capo are the
+  // leader's, saved on the gathering.
+  const rememberChoices = prefsScope === "band" && !onChordChange && !onLeadChange;
+  const [saved] = useState(() => (rememberChoices ? loadSongChoices() : {}));
+  const [chordOverrides, setChordOverrides] = useState<Record<string, ChordOverride>>(() =>
+    Object.fromEntries(
+      Object.entries(saved).flatMap(([id, c]) =>
+        // A capo of 0 counts: no capo, while the leader plays with one.
+        c.key !== undefined || c.display !== undefined || c.capo !== undefined
+          ? [[id, { key: c.key, display: c.display, capo: c.capo }]]
+          : [],
+      ),
+    ),
+  );
   const menuRef = useRef<HTMLDivElement>(null);
   const tabBarRef = useRef<HTMLDivElement>(null);
   // The set's words scroll on their own; a new set starts at its top.
@@ -185,11 +266,12 @@ export function PhoneViewer({
   const swipe = useRef<SwipeTrack | null>(null);
 
   useEffect(() => {
-    savePrefs(prefs);
-  }, [prefs]);
+    savePrefs(prefs, prefsScope);
+  }, [prefs, prefsScope]);
 
   // Select a set from inside (tab tap / swipe), reporting back to the caller.
   const selectSet = (id: string) => {
+    if (holdsPlace) setTracking(id === liveSetId);
     setActiveSetId(id);
     setActiveTabId(id);
     onActiveChange?.(id);
@@ -213,6 +295,15 @@ export function PhoneViewer({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sets.map((s) => s.id).join("|")]);
+
+  // Following: the set that goes live opens, unless a musician has gone
+  // elsewhere (see holdsPlace).
+  useEffect(() => {
+    if (!liveSetId || !onLive) return;
+    setActiveSetId(liveSetId);
+    setActiveTabId(liveSetId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveSetId]);
 
   useEffect(() => {
     if (!tabBarRef.current) return;
@@ -318,17 +409,73 @@ export function PhoneViewer({
     contentRef.current?.scrollTo({ top: 0 });
   }, [shownSetId]);
 
+  // Following: glide the live slide into place as it changes. A set just
+  // opened jumps there with no glide.
+  const liveHere = !!live && live.setId === shownSetId;
+  const liveKey = liveHere ? `${live.slideId}:${live.slideOcc ?? 0}` : null;
+  const placedSet = useRef<string | null>(null);
+  // Scrolled by hand since the last slide: left where it is.
+  const handScrolled = useRef(false);
+  const placeLive = (behavior: ScrollBehavior) => {
+    const box = contentRef.current;
+    const el = box?.querySelector('[aria-current="true"]');
+    if (!box || !el) return;
+    const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    box.scrollTo({ top: Math.max(0, top - box.clientHeight * LIVE_AT), behavior });
+  };
+  useEffect(() => {
+    if (!onLive) return;
+    handScrolled.current = false;
+    placeLive(placedSet.current === shownSetId ? "smooth" : "instant");
+    placedSet.current = shownSetId;
+  }, [onLive, liveKey, shownSetId]);
+  // A drag of more than a few pixels, or the wheel, is the musician's own
+  // scrolling (a tap isn't).
+  const touchY = useRef<number | null>(null);
+  const scrolledByHand = () => {
+    handScrolled.current = true;
+    if (holdsPlace) setTracking(false);
+  };
+  // Anything that moves the words under it (pictures loading, the text size,
+  // chords, an edit) puts the live slide back in place.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!following || !bodyRef.current || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (!handScrolled.current) placeLive("instant");
+    });
+    ro.observe(bodyRef.current);
+    return () => ro.disconnect();
+  }, [following]);
+
   // Multilanguage songs: this phone's own choice of languages, per song, for
   // this visit. Until it picks, it reads what the leader shows.
-  const [langChoice, setLangChoice] = useState<Record<string, string[]>>({});
+  const [langChoice, setLangChoice] = useState<Record<string, string[]>>(() =>
+    Object.fromEntries(
+      Object.entries(saved).flatMap(([id, c]) => (c.langs?.length ? [[id, c.langs]] : [])),
+    ),
+  );
+  useEffect(() => {
+    if (!rememberChoices) return;
+    const ids = new Set([...Object.keys(chordOverrides), ...Object.keys(langChoice)]);
+    saveSongChoices(
+      Object.fromEntries(
+        [...ids].map((id) => [id, { ...chordOverrides[id], langs: langChoice[id] }]),
+      ),
+    );
+  }, [rememberChoices, chordOverrides, langChoice]);
   const activeLangs = activeSet?.langs ?? [];
-  const activeChosen = activeSet
-    ? (langChoice[activeSet.id] ??
-      (shownLangs(
-        activeLangs as LangCode[],
-        activeSet.langsShown as LangCode[] | undefined,
-      ) as string[]))
-    : [];
+  // A remembered choice only counts the languages the song still has.
+  const savedLangs = (activeSet && langChoice[activeSet.id]) || [];
+  const keptLangs = savedLangs.filter((l) => activeLangs.includes(l));
+  const activeChosen = !activeSet
+    ? []
+    : keptLangs.length
+      ? keptLangs
+      : (shownLangs(
+          activeLangs as LangCode[],
+          activeSet.langsShown as LangCode[] | undefined,
+        ) as string[]);
   const toggleLang = (code: string) => {
     if (!activeSet) return;
     const on = activeChosen.includes(code);
@@ -343,36 +490,114 @@ export function PhoneViewer({
   // always show what the set actually stores.
   const persistChords = !!onChordChange;
 
-  // The active song's chord view: its own written key/display unless this
-  // viewer has transposed or switched it themselves this session.
-  const activeChordConfig = (() => {
-    if (!activeSet || !setHasChords(activeSet)) return null;
-    const writtenKey = setWrittenKey(activeSet);
-    const override = persistChords ? undefined : chordOverrides[activeSet.id];
+  // A song's chord view: the leader's key and capo for it (else the song's
+  // own key and no capo), unless this viewer has picked their own.
+  const leadsBand = !!onLeadChange;
+  const leadOf = (set: PhoneSet) => (persistChords ? undefined : leadBySet[set.id]);
+  const chordConfigOf = (set: PhoneSet | null): ActiveChordConfig | null => {
+    if (!set || !setHasChords(set)) return null;
+    const writtenKey = setWrittenKey(set);
+    const override = persistChords ? undefined : chordOverrides[set.id];
+    // The leader's own view shows the leader's key and capo, nothing else.
+    const own = leadsBand ? undefined : override;
+    const lead = leadOf(set);
+    const key = own?.key ?? lead?.key ?? writtenKey;
+    const display = override?.display ?? set.chords?.display ?? "letters";
+    // A capo is never written back to the set, and only means anything for
+    // letters: numbers read the same with or without one.
+    const capoChoice = persistChords ? 0 : (own?.capo ?? lead?.capo ?? 0);
+    const capo = display !== "letters" ? 0 : capoChoice;
     return {
+      capoChoice,
       writtenKey,
-      key: override?.key ?? writtenKey,
-      display: override?.display ?? activeSet.chords?.display ?? "letters",
+      key,
+      display,
+      minor: !!set.chords?.minor,
+      capo,
+      // What the chords are drawn in: the capo's shapes, else the key itself.
+      shapeKey: capoShapeKey(key, capo),
     };
-  })();
+  };
+  const activeChordConfig = chordConfigOf(activeSet);
+  const nextSet = following ? (sets[activeIdx + 1] ?? null) : null;
+  const nextChords = chordConfigOf(nextSet);
 
   // Chords follow the viewer's Show/Hide choice in every context — the g view's
   // hamburger and the presenter's settings panel both drive prefs.showChords,
   // except the leader's own phone preview, which always shows them.
   const showChords = alwaysShowChords || prefs.showChords;
+  const chordPillsOff = activeChordConfig?.display !== "letters";
 
-  const setActiveChordOverride = (
-    patch: Partial<{ key: string; display: "letters" | "numbers" }>,
-  ) => {
+  const setActiveChordOverride = (patch: Partial<ChordOverride>) => {
     if (!activeSet || !activeChordConfig) return;
     if (persistChords) {
-      onChordChange!(activeSet.id, patch);
+      const { key, display } = patch;
+      onChordChange!(activeSet.id, { key, display });
       return;
     }
-    setChordOverrides((prev) => ({
-      ...prev,
-      [activeSet.id]: { key: activeChordConfig.key, display: activeChordConfig.display, ...patch },
-    }));
+    // The leader's own band view: the key and capo are the leader's.
+    if (onLeadChange && (patch.key !== undefined || patch.capo !== undefined)) {
+      onLeadChange(
+        withLead(
+          leadBySet,
+          activeSet.id,
+          patch.key !== undefined ? { key: patch.key } : { capo: patch.capo },
+          activeChordConfig.writtenKey,
+        ),
+      );
+      return;
+    }
+    // Only what the musician changes is theirs; the rest keeps following the
+    // leader (the leader's key and capo, else the song's own as the leader
+    // edits it). Picking that value again hands the choice back.
+    const lead = leadOf(activeSet);
+    const own: ChordOverride = {
+      key: lead?.key ?? activeChordConfig.writtenKey,
+      display: activeSet.chords?.display ?? "letters",
+      capo: lead?.capo ?? 0,
+    };
+    setChordOverrides((prev) => {
+      const next: ChordOverride = { ...prev[activeSet.id], ...patch };
+      for (const f of ["key", "display", "capo"] as const) {
+        if (f in patch && patch[f] === own[f]) delete next[f];
+      }
+      return { ...prev, [activeSet.id]: next };
+    });
+  };
+
+  // A musician on their own key or capo for this song: Reset puts it back on
+  // the leader's, after asking. Placeholder copy and layout.
+  // In the leader's own view, Reset puts the song back on its own key with
+  // no capo, for everyone following.
+  const activeOwn = activeSet ? chordOverrides[activeSet.id] : undefined;
+  const activeLead = activeSet ? leadOf(activeSet) : undefined;
+  const canReset =
+    following &&
+    !persistChords &&
+    !!activeChordConfig &&
+    (leadsBand
+      ? activeLead?.key !== undefined || activeLead?.capo !== undefined
+      : activeOwn?.key !== undefined || activeOwn?.capo !== undefined);
+  const [askReset, setAskReset] = useState(false);
+  const resetChords = (() => {
+    if (!activeChordConfig) return "";
+    const key = leadsBand ? undefined : activeLead?.key;
+    const capo = leadsBand ? 0 : (activeLead?.capo ?? 0);
+    const name = keyName(key ?? activeChordConfig.writtenKey, activeChordConfig.minor);
+    return capo ? `${name}, capo ${capo}` : `${name}, no capo`;
+  })();
+  const resetToLeader = () => {
+    if (!activeSet) return;
+    const id = activeSet.id;
+    if (onLeadChange) {
+      const { [id]: _dropped, ...rest } = leadBySet;
+      onLeadChange(rest);
+      return;
+    }
+    setChordOverrides((prev) => {
+      const { key: _key, capo: _capo, ...rest } = prev[id] ?? {};
+      return { ...prev, [id]: rest };
+    });
   };
 
   const themeClasses = prefs.isDark ? "bg-black text-white" : "bg-white text-black";
@@ -483,6 +708,12 @@ export function PhoneViewer({
                 }`}
               >
                 {s.title}
+                {s.id === liveSetId && (
+                  <span
+                    aria-label="Live"
+                    className="ml-2 inline-block h-1.5 w-1.5 rounded-full bg-[var(--brand-green)] align-middle"
+                  />
+                )}
               </button>
             ))}
             {onAddSet && (
@@ -534,7 +765,7 @@ export function PhoneViewer({
       {/* Chord controls — transpose and letters/numbers. */}
       {showChords && activeChordConfig && (
         <div
-          className={`flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2 ${borderClass}`}
+          className={`flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-4 py-2 ${borderClass}`}
         >
           <div className="flex items-center gap-2">
             {(["numbers", "letters"] as const).map((d) => {
@@ -560,57 +791,163 @@ export function PhoneViewer({
             })}
           </div>
 
-          {/* Key only means anything for letters — numbers are key-agnostic. */}
-          {activeChordConfig.display === "letters" && (
-            <div className="flex items-center gap-2">
-              <span
-                className={`text-[10px] uppercase tracking-wider ${mutedClass}`}
-                style={{ fontFamily: "'Space Mono', monospace" }}
-              >
-                Key
-              </span>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    style={{ fontFamily: "'Space Mono', monospace" }}
-                    className={`pill flex h-7 items-center gap-1.5 border pl-3 pr-2.5 text-xs tracking-wider transition ${
-                      prefs.isDark
-                        ? "border-white text-white hover:bg-white/10"
-                        : "border-black text-black hover:bg-black/10"
-                    }`}
-                  >
-                    {activeChordConfig.key}
-                    <ChevronDown className="h-3 w-3 shrink-0" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="end"
-                  className={`min-w-0 ${
+          {/* Numbers read the same in any key and with any capo: the Key and
+              Capo pills stay, dimmed, so a musician still sees the key the
+              band is in. Placeholder look. */}
+          <div
+            className={`flex items-center gap-2 ${chordPillsOff ? "opacity-40" : ""}`}
+            title={chordPillsOff ? "Numbers read the same in any key" : undefined}
+          >
+            <span
+              className={`text-[10px] uppercase tracking-wider ${mutedClass}`}
+              style={{ fontFamily: "'Space Mono', monospace" }}
+            >
+              Key
+            </span>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild disabled={chordPillsOff}>
+                <button
+                  style={{ fontFamily: "'Space Mono', monospace" }}
+                  className={`pill flex h-7 items-center gap-1.5 border pl-3 pr-2.5 text-xs tracking-wider transition disabled:cursor-not-allowed ${
                     prefs.isDark
-                      ? "border-white/20 bg-black text-white"
-                      : "border-black/20 bg-white text-black"
+                      ? "border-white text-white enabled:hover:bg-white/10"
+                      : "border-black text-black enabled:hover:bg-black/10"
                   }`}
                 >
-                  {KEYS.map((k) => (
-                    <DropdownMenuItem
-                      key={k}
-                      onClick={() => setActiveChordOverride({ key: k })}
+                  {keyName(activeChordConfig.key, activeChordConfig.minor)}
+                  <ChevronDown className="h-3 w-3 shrink-0" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                className={`min-w-0 ${
+                  prefs.isDark
+                    ? "border-white/20 bg-black text-white"
+                    : "border-black/20 bg-white text-black"
+                }`}
+              >
+                {/* The song's own key is marked, to find the way back to it. */}
+                {keyChoices(activeChordConfig.minor).map(({ key: k, name }) => (
+                  <DropdownMenuItem
+                    key={k}
+                    onClick={() => setActiveChordOverride({ key: k })}
+                    style={{ fontFamily: "'Space Mono', monospace" }}
+                    className={`text-xs tracking-wider ${
+                      prefs.isDark
+                        ? "focus:bg-white/10 focus:text-white"
+                        : "focus:bg-black/10 focus:text-black"
+                    }`}
+                  >
+                    {sameKey(k, activeChordConfig.writtenKey) ? `${name} · song` : name}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {/* A guitarist's capo: the chords show as the shapes played at
+                  that fret, while the key above stays what the band hears.
+                  Placeholder copy and layout. */}
+            {!persistChords && (
+              <>
+                <span
+                  className={`text-[10px] uppercase tracking-wider ${mutedClass}`}
+                  style={{ fontFamily: "'Space Mono', monospace" }}
+                >
+                  Capo
+                </span>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild disabled={chordPillsOff}>
+                    <button
+                      aria-label="Capo"
                       style={{ fontFamily: "'Space Mono', monospace" }}
-                      className={`text-xs tracking-wider ${
+                      className={`pill flex h-7 items-center gap-1.5 border pl-3 pr-2.5 text-xs tracking-wider transition disabled:cursor-not-allowed ${
                         prefs.isDark
-                          ? "focus:bg-white/10 focus:text-white"
-                          : "focus:bg-black/10 focus:text-black"
+                          ? "border-white text-white enabled:hover:bg-white/10"
+                          : "border-black text-black enabled:hover:bg-black/10"
                       }`}
                     >
-                      {k}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
+                      {activeChordConfig.capoChoice || "None"}
+                      <ChevronDown className="h-3 w-3 shrink-0" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="end"
+                    className={`max-h-[60vh] min-w-0 overflow-y-auto ${
+                      prefs.isDark
+                        ? "border-white/20 bg-black text-white"
+                        : "border-black/20 bg-white text-black"
+                    }`}
+                  >
+                    {CAPO_FRETS.map((fret) => (
+                      <DropdownMenuItem
+                        key={fret}
+                        onClick={() => setActiveChordOverride({ capo: fret })}
+                        style={{ fontFamily: "'Space Mono', monospace" }}
+                        className={`text-xs tracking-wider ${
+                          prefs.isDark
+                            ? "focus:bg-white/10 focus:text-white"
+                            : "focus:bg-black/10 focus:text-black"
+                        }`}
+                      >
+                        {fret === 0
+                          ? "None"
+                          : `${fret} · ${keyName(
+                              capoShapeKey(activeChordConfig.key, fret),
+                              activeChordConfig.minor,
+                            )} shapes`}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </>
+            )}
+          </div>
+          {canReset && (
+            <button
+              type="button"
+              onClick={() => setAskReset(true)}
+              style={{ fontFamily: "'Space Mono', monospace" }}
+              className={`pill h-7 border px-3 text-xs uppercase tracking-wider transition ${
+                prefs.isDark
+                  ? "border-white text-white hover:bg-white/10"
+                  : "border-black text-black hover:bg-black/10"
+              }`}
+            >
+              Reset
+            </button>
           )}
         </div>
       )}
+      <AlertDialog open={askReset} onOpenChange={setAskReset}>
+        <AlertDialogContent className="gap-0 rounded-3xl p-8">
+          <AlertDialogTitle className="text-2xl font-normal leading-tight">
+            {leadsBand ? "Back to the song's own key?" : "Back to the leader's key?"}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="mt-4 text-base text-foreground">
+            {leadsBand
+              ? `This song goes back to its own ${resetChords}, for everyone following.`
+              : `This song goes back to the leader's ${resetChords}.`}
+          </AlertDialogDescription>
+          <div className="mt-8 flex gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setAskReset(false);
+                resetToLeader();
+              }}
+              className="mono uppercase flex-1 rounded-full bg-foreground py-2 text-sm text-background"
+            >
+              Reset
+            </button>
+            <button
+              type="button"
+              onClick={() => setAskReset(false)}
+              className="mono uppercase flex-1 rounded-full border border-foreground py-2 text-sm"
+            >
+              Cancel
+            </button>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Set content */}
       {/* The swipe between sets works on the whole area, not only where the
@@ -660,19 +997,69 @@ export function PhoneViewer({
             <Pencil className="h-4 w-4" />
           </button>
         )}
-        <div ref={contentRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          {activeSet && (
-            <SetContent
-              set={phoneSetForLangs(activeSet, langChoice[activeSet.id])}
-              hiddenKeys={hiddenBySet[activeSet.id] ?? []}
-              arrangement={arrangementsBySet[activeSet.id]}
-              isDark={prefs.isDark}
-              showChords={showChords}
-              chordConfig={activeChordConfig}
-              serifFont={prefs.fontFamily === "serif" ? "Georgia, serif" : undefined}
-            />
-          )}
+        <div
+          ref={contentRef}
+          onWheel={scrolledByHand}
+          onTouchStart={(e) => (touchY.current = e.touches[0]?.clientY ?? null)}
+          onTouchMove={(e) => {
+            const y = e.touches[0]?.clientY;
+            if (touchY.current === null || y === undefined) return;
+            if (Math.abs(y - touchY.current) > 10) scrolledByHand();
+          }}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        >
+          <div ref={bodyRef}>
+            {activeSet && (
+              <SetContent
+                set={phoneSetForLangs(activeSet, langChoice[activeSet.id])}
+                hiddenKeys={hiddenBySet[activeSet.id] ?? []}
+                arrangement={arrangementsBySet[activeSet.id]}
+                isDark={prefs.isDark}
+                showChords={showChords}
+                // Drawn in the capo's shapes (the key itself with no capo).
+                chordConfig={
+                  activeChordConfig && { ...activeChordConfig, key: activeChordConfig.shapeKey }
+                }
+                serifFont={prefs.fontFamily === "serif" ? "Georgia, serif" : undefined}
+                live={following ? (liveHere ? live : null) : undefined}
+                video={video}
+                onPick={
+                  following && onPick
+                    ? (slideId, occ) => onPick(activeSet.id, slideId, occ)
+                    : undefined
+                }
+              />
+            )}
+            {nextSet && (
+              <NextUp
+                title={nextSet.title}
+                songKey={nextChords ? keyName(nextChords.key, nextChords.minor) : undefined}
+                capo={nextChords?.capo}
+                mutedClass={mutedClass}
+              />
+            )}
+          </div>
+          {/* Room below the last line, so even the end of a set can scroll up
+              to where the live slide sits. */}
+          {following && <div className="h-[70vh]" />}
         </div>
+        {/* Placeholder (design pass): how a musician who isn't following
+            sees it, and follows again. */}
+        {following && liveSetId && (holdsPlace ? !tracking : liveSetId !== shownSetId) && (
+          <button
+            type="button"
+            onClick={() => {
+              setTracking(true);
+              selectSet(liveSetId);
+            }}
+            style={{ fontFamily: FONT_FAMILY_CSS.mono }}
+            className={`pill absolute bottom-[calc(env(safe-area-inset-bottom,0px)+1rem)] left-1/2 z-20 h-11 -translate-x-1/2 px-5 text-xs uppercase tracking-wider shadow-lg ${
+              prefs.isDark ? "bg-white text-black" : "bg-black text-white"
+            }`}
+          >
+            Back to live
+          </button>
+        )}
       </div>
 
       {/* QR overlay: fills the screen in the phone theme; tap anywhere to close. */}
@@ -701,7 +1088,7 @@ export function PhoneViewer({
             <X className="h-6 w-6" />
           </button>
           <QRCodeSVG
-            value={phoneQrUrl(window.location.href)}
+            value={qrUrl ?? phoneQrUrl(window.location.href)}
             fgColor={phoneQrColors(prefs.isDark).fg}
             bgColor={phoneQrColors(prefs.isDark).bg}
             style={{ width: "min(80vw, 80vh, 400px)", height: "min(80vw, 80vh, 400px)" }}
@@ -832,6 +1219,25 @@ export function ViewerSettings({
  *  the set, never written back to it. `null` when the song has no chords. */
 type ChordViewConfig = { writtenKey: string; key: string; display: "letters" | "numbers" };
 
+/** The chord view the viewer works with: the minor flag, this viewer's capo
+ *  and the key its chords are drawn in. */
+type ActiveChordConfig = ChordViewConfig & {
+  minor: boolean;
+  capo: number;
+  shapeKey: string;
+  /** The capo chosen (own, else the leader's), shown even while numbers
+   *  ignore it. */
+  capoChoice: number;
+};
+
+const NO_LEAD: LeadBySet = {};
+
+/** A viewer's own chord choices for one song (see chordOverrides). */
+type ChordOverride = { key?: string; display?: "letters" | "numbers"; capo?: number };
+
+/** The capo frets offered: none, then 1 to 11. */
+const CAPO_FRETS = Array.from({ length: 12 }, (_, i) => i);
+
 function SetContent({
   set,
   hiddenKeys,
@@ -840,7 +1246,16 @@ function SetContent({
   showChords,
   chordConfig,
   serifFont,
+  live,
+  video,
+  onPick,
 }: {
+  video?: LiveVideo;
+  /** Following: a tap on a slide puts it live. */
+  onPick?: (slideId: string, occ: number) => void;
+  /** Following: the live slide, or null when it isn't in this set. Every
+   *  slide then keeps a block of its own, the live one highlighted. */
+  live?: ViewerLive | null;
   set: PhoneSet;
   hiddenKeys: string[];
   arrangement?: string[];
@@ -865,6 +1280,19 @@ function SetContent({
     arrangedEntries(set.slides ?? [], arrangement).length
       ? arrangedEntries(set.slides ?? [], effectiveArrangement(set.slides ?? [], arrangement))
       : [];
+  // Following: where the live slide sits among the slides as played.
+  const played =
+    arranged.length > 0 ? arranged.flatMap((e) => e.group.items.map((it) => it.slide)) : slides;
+  const liveAt = live === undefined ? undefined : livePosition(played, live);
+  // The slide played k-th, and which time through the song that is.
+  const pickAt =
+    onPick &&
+    ((k: number) => {
+      const slide = played[k];
+      if (!slide?.id) return;
+      onPick(slide.id, played.slice(0, k).filter((p) => p.id === slide.id).length);
+    });
+  const pickSlide = (slide: PhoneSlide) => pickAt && (() => pickAt(slides.indexOf(slide)));
 
   if (set.type === "scripture") {
     // Group slides by section, preserving order
@@ -884,6 +1312,23 @@ function SetContent({
     }
 
     const refClass = `text-xs uppercase tracking-widest ${isDark ? "opacity-40" : "opacity-50"}`;
+    if (liveAt !== undefined) {
+      return (
+        <div className="space-y-6 px-4 py-6">
+          {groups.map((group, i) => (
+            <LivePassage
+              key={i}
+              run={group.run}
+              reference={group.section ?? group.run[0]?.reference}
+              versions={set.versions}
+              live={liveAt - slides.indexOf(group.run[0])}
+              isDark={isDark}
+              onPick={pickAt && ((j) => pickAt(slides.indexOf(group.run[0]) + j))}
+            />
+          ))}
+        </div>
+      );
+    }
     if (set.versions?.length) {
       // A stacked scripture: each passage in every version the workspace shows.
       return (
@@ -932,6 +1377,8 @@ function SetContent({
       lines: string[];
       roles: (Role | null)[];
       langs: (string | undefined)[];
+      /** How many lines each of its slides has. */
+      counts: number[];
     }[] = [];
     if (arranged.length > 0) {
       for (const e of arranged) {
@@ -940,6 +1387,7 @@ function SetContent({
           lines: e.group.items.flatMap(({ slide }) => slide.lines ?? []),
           roles: e.group.items.flatMap(({ slide }) => rolesOf(slide)),
           langs: e.group.items.flatMap(({ slide }) => langsOf(slide)),
+          counts: e.group.items.map(({ slide }) => slide.lines?.length ?? 0),
         });
       }
     }
@@ -952,15 +1400,21 @@ function SetContent({
         last.lines.push(...(slide.lines ?? []));
         last.roles.push(...rolesOf(slide));
         last.langs.push(...langsOf(slide));
+        last.counts.push(slide.lines?.length ?? 0);
       } else {
         groups.push({
           section: slide.section,
           lines: [...(slide.lines ?? [])],
           roles: rolesOf(slide),
           langs: langsOf(slide),
+          counts: [slide.lines?.length ?? 0],
         });
       }
     }
+    // Each block's first slide, counted through the song as played.
+    const starts = groups.map((_, i) =>
+      groups.slice(0, i).reduce((n, g) => n + g.counts.length, 0),
+    );
     // A song with no chords shouldn't get the wider chord-row spacing just
     // because the viewer has chords switched on.
     const showChordsHere = showChords && phoneSetHasChords(set);
@@ -981,6 +1435,15 @@ function SetContent({
             isDark={isDark}
             chordConfig={chordConfig}
             showChords={showChordsHere}
+            follow={
+              liveAt === undefined
+                ? undefined
+                : {
+                    counts: group.counts,
+                    live: liveAt - starts[i],
+                    pick: pickAt && ((j) => pickAt(starts[i] + j)),
+                  }
+            }
           />
         ))}
       </div>
@@ -1027,6 +1490,19 @@ function SetContent({
     return (
       <div className="space-y-6 px-4 py-6">
         {blocks.map((b, i) => {
+          if (b.kind === "scripture" && liveAt !== undefined) {
+            return (
+              <LivePassage
+                key={i}
+                run={b.run}
+                reference={b.ref}
+                versions={set.versions}
+                live={liveAt - slides.indexOf(b.run[0])}
+                isDark={isDark}
+                onPick={pickAt && ((j) => pickAt(slides.indexOf(b.run[0]) + j))}
+              />
+            );
+          }
           if (b.kind === "scripture") {
             const stacked = set.versions?.length ? passageByVersion(b.run, set.versions) : [];
             if (stacked.length) {
@@ -1049,50 +1525,19 @@ function SetContent({
             );
           }
           const slide = b.slide;
-          if (slide.kind === "image") {
-            return slide.imageUrl ? (
-              <img key={i} src={slide.imageUrl} alt="" className="w-full rounded-lg" />
-            ) : null;
-          }
-          const lines = (slide.lines ?? []).filter((l) => l.trim());
-          // Points share the reading text size (they inherit it, so they scale
-          // with the viewer's font slider and read consistently beside verses);
-          // bullets are a touch smaller.
-          if (slide.pointType === "quote") {
+          if (liveAt !== undefined) {
             return (
-              <div key={i} className="space-y-1">
-                <p className="font-semibold leading-relaxed">“{renderInline(lines.join(" "))}”</p>
-                {slide.attribution?.trim() && (
-                  <p className={`text-[0.8em] ${isDark ? "opacity-60" : "opacity-70"}`}>
-                    — {renderInline(slide.attribution.trim())}
-                  </p>
-                )}
-              </div>
+              <FollowSlide
+                key={i}
+                live={slides.indexOf(slide) === liveAt}
+                isDark={isDark}
+                onPick={pickSlide(slide)}
+              >
+                <MessageElement slide={slide} isDark={isDark} />
+              </FollowSlide>
             );
           }
-          if (slide.pointType === "bullets") {
-            return (
-              <div key={i} className="space-y-1 text-[0.85em]">
-                {slide.title?.trim() && (
-                  <p className="font-semibold">{renderInline(slide.title)}</p>
-                )}
-                <ul
-                  className={`space-y-1 pl-5 ${slide.listStyle === "numbers" ? "list-decimal" : "list-disc"}`}
-                >
-                  {lines.map((l, j) => (
-                    <li key={j} className="leading-relaxed">
-                      {renderInline(l)}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            );
-          }
-          return (
-            <p key={i} className="font-semibold leading-relaxed">
-              {renderInline(lines.join(" "))}
-            </p>
-          );
+          return <MessageElement key={i} slide={slide} isDark={isDark} />;
         })}
       </div>
     );
@@ -1119,9 +1564,36 @@ function SetContent({
                   {g.section}
                 </p>
               )}
-              {media.map((slide, i) => (
-                <MediaSlide key={slide.id ?? i} slide={slide} />
-              ))}
+              {media.map((slide, i) =>
+                liveAt === undefined ? (
+                  <MediaSlide key={slide.id ?? i} slide={slide} />
+                ) : (
+                  <FollowSlide
+                    key={slide.id ?? i}
+                    live={slides.indexOf(slide) === liveAt}
+                    isDark={isDark}
+                    onPick={pickSlide(slide)}
+                  >
+                    {slides.indexOf(slide) === liveAt &&
+                    video &&
+                    (slide.youtubeId || slide.videoUrl) ? (
+                      <div className="relative aspect-video w-full bg-black">
+                        <VideoLayer
+                          slide={slide}
+                          variant="stage"
+                          videoCmd={video.cmd}
+                          muted={!!video.clock}
+                          syncTo={video.clock}
+                          onTime={video.onTime}
+                          onEnded={video.onEnded}
+                        />
+                      </div>
+                    ) : (
+                      <MediaSlide slide={slide} still />
+                    )}
+                  </FollowSlide>
+                ),
+              )}
             </div>
           );
         })}
@@ -1132,7 +1604,199 @@ function SetContent({
   return null;
 }
 
-function MediaSlide({ slide }: { slide: PhoneSlide }) {
+/** One point or image of a message. */
+function MessageElement({ slide, isDark }: { slide: PhoneSlide; isDark: boolean }) {
+  if (slide.kind === "image") {
+    return slide.imageUrl ? (
+      <img src={slide.imageUrl} alt="" loading="lazy" className="w-full rounded-lg" />
+    ) : null;
+  }
+  const lines = (slide.lines ?? []).filter((l) => l.trim());
+  // Points share the reading text size (they inherit it, so they scale
+  // with the viewer's font slider and read consistently beside verses);
+  // bullets are a touch smaller.
+  if (slide.pointType === "quote") {
+    return (
+      <div className="space-y-1">
+        <p className="font-semibold leading-relaxed">“{renderInline(lines.join(" "))}”</p>
+        {slide.attribution?.trim() && (
+          <p className={`text-[0.8em] ${isDark ? "opacity-60" : "opacity-70"}`}>
+            — {renderInline(slide.attribution.trim())}
+          </p>
+        )}
+      </div>
+    );
+  }
+  if (slide.pointType === "bullets") {
+    return (
+      <div className="space-y-1 text-[0.85em]">
+        {slide.title?.trim() && <p className="font-semibold">{renderInline(slide.title)}</p>}
+        <ul
+          className={`space-y-1 pl-5 ${slide.listStyle === "numbers" ? "list-decimal" : "list-disc"}`}
+        >
+          {lines.map((l, j) => (
+            <li key={j} className="leading-relaxed">
+              {renderInline(l)}
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+  return <p className="font-semibold leading-relaxed">{renderInline(lines.join(" "))}</p>;
+}
+
+/** Following: the live video's commands and where the one with the sound is. */
+/** The live video: its play / pause, and either where the one with the
+ *  sound is (played along muted, in step) or, on the phone that has the
+ *  sound (the leader with no screen), where this one is and when it ends. */
+export interface LiveVideo {
+  cmd: LiveState["videoCmd"];
+  clock?: StoreApi<VideoClock | null>;
+  onTime?: (current: number, duration: number) => void;
+  onEnded?: () => void;
+}
+
+/** Following: one slide of a set, the live one highlighted (and found by the
+ *  viewer to keep it in view). */
+function FollowSlide({
+  live,
+  isDark,
+  marks = false,
+  className = "",
+  onPick,
+  children,
+}: {
+  live: boolean;
+  isDark: boolean;
+  /** The leader's tap puts this slide live. Not focusable: a pedal's Space
+   *  is for the slides, never for whatever was tapped last. */
+  onPick?: () => void;
+  /** Call and Response's L / P marks hang left of the words: leave them room. */
+  marks?: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      aria-current={live ? "true" : undefined}
+      role={onPick ? "button" : undefined}
+      onClick={onPick}
+      className={`-mx-2 rounded-lg border-l-4 ${onPick ? "cursor-pointer" : ""} py-1.5 pr-2 transition-opacity duration-200 ${marks ? "pl-5" : "pl-2"} ${
+        live
+          ? `border-[var(--brand-green)] ${isDark ? "bg-white/[0.08]" : "bg-black/[0.06]"}`
+          : "border-transparent opacity-70"
+      } ${className}`}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** Following: a passage verse by verse, each slide in every version the
+ *  screen shows, under a reference that stays in view while it's read. */
+function LivePassage({
+  run,
+  reference,
+  versions,
+  live,
+  isDark,
+  onPick,
+}: {
+  onPick?: (i: number) => void;
+  run: PhoneSlide[];
+  reference?: string;
+  versions?: string[];
+  /** The live slide's place in the run (anything outside it = not here). */
+  live: number;
+  isDark: boolean;
+}) {
+  const stacked = passageByVersion(run, versions ?? []);
+  const refs = stacked.length ? stacked.map((p) => p.ref) : [reference];
+  const label = [...new Set(refs.filter(Boolean))].join(" · ");
+  return (
+    <div className="space-y-1">
+      {label && (
+        <p
+          className={`sticky top-0 z-10 py-1 text-xs uppercase tracking-widest ${
+            isDark ? "bg-black text-white/50" : "bg-white text-black/50"
+          }`}
+        >
+          {label}
+        </p>
+      )}
+      {run.map((slide, i) => {
+        const texts = stacked
+          .map((p) => ({ key: p.version, text: slide.linesByVersion?.[p.version]?.trim() ?? "" }))
+          .filter((t) => t.text);
+        if (!texts.length) texts.push({ key: "", text: (slide.lines ?? []).join(" ") });
+        return (
+          <FollowSlide
+            key={slide.id ?? i}
+            live={i === live}
+            isDark={isDark}
+            onPick={onPick && (() => onPick(i))}
+            className="space-y-2"
+          >
+            {texts.map((t) => (
+              <p key={t.key} className="leading-relaxed">
+                {renderInline(t.text)}
+              </p>
+            ))}
+          </FollowSlide>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Following: what comes after this set, in view as it ends, so the band can
+ *  get ready. */
+/** What comes next, with the key and capo as this musician plays it. */
+function NextUp({
+  title,
+  songKey,
+  capo,
+  mutedClass,
+}: {
+  title: string;
+  songKey?: string;
+  capo?: number;
+  mutedClass: string;
+}) {
+  return (
+    <div className="px-4 pb-6">
+      <p
+        className={`text-[10px] uppercase tracking-wider ${mutedClass}`}
+        style={{ fontFamily: FONT_FAMILY_CSS.mono }}
+      >
+        Next{songKey && ` · Key ${songKey}`}
+        {songKey && !!capo && ` · Capo ${capo}`}
+      </p>
+      <p className="font-semibold">{title}</p>
+    </div>
+  );
+}
+
+function MediaSlide({ slide, still = false }: { slide: PhoneSlide; still?: boolean }) {
+  // Following: a video's first frame, with nothing to press: the leader plays
+  // it, and the sound belongs to the room.
+  if (still && slide.youtubeId) {
+    return <img src={youtubePosterUrl(slide.youtubeId)} alt="" loading="lazy" className="w-full" />;
+  }
+  if (still && slide.videoUrl) {
+    return (
+      <video
+        className="pointer-events-none w-full bg-black"
+        // A start time makes iPhones paint the first frame.
+        src={`${slide.videoUrl}#t=0.001`}
+        muted
+        playsInline
+        preload="metadata"
+      />
+    );
+  }
+
   // YouTube → privacy-friendly nocookie embed.
   if (slide.youtubeId) {
     return (
@@ -1162,7 +1826,9 @@ function MediaSlide({ slide }: { slide: PhoneSlide }) {
   }
 
   if (slide.imageUrl) {
-    return <img src={slide.imageUrl} alt="" className="w-full" />;
+    // The browser loads it as it comes near the screen, so a long gathering
+    // doesn't download every picture at once.
+    return <img src={slide.imageUrl} alt="" loading="lazy" className="w-full" />;
   }
 
   return null;
@@ -1206,7 +1872,11 @@ function SlideBlock({
   isDark,
   chordConfig,
   showChords,
+  follow,
 }: {
+  /** Following: how many lines each of its slides has, and which one is live
+   *  (anything outside them = not in this block). */
+  follow?: { counts: number[]; live: number; pick?: (i: number) => void };
   section: string | undefined;
   lines: string[];
   roles?: (Role | null)[];
@@ -1221,30 +1891,48 @@ function SlideBlock({
   const chords: SongChords | undefined = chordConfig
     ? { key: chordConfig.key, display: chordConfig.display }
     : undefined;
+  const gap = showChords ? "space-y-2" : "space-y-1";
+  const rows = lines.map((line, j) => (
+    <ChordLine
+      key={j}
+      line={
+        chordConfig && chordConfig.writtenKey !== chordConfig.key
+          ? transposeLyrics(line, chordConfig.writtenKey, chordConfig.key)
+          : line
+      }
+      chords={chords}
+      show={showChords}
+      role={roles?.[j]}
+      lang={langs?.[j]}
+      style={lineSerifStyle(serifFont, line, langs?.[j])}
+      roleMark={!!roleStyle?.marks && !!roles && startsRoleRun(roles, j)}
+      className={`leading-relaxed ${roleLineClass(roles, j, roleStyle?.align)}`}
+      chordClassName="text-[0.7em] font-semibold"
+      chordStyle={{ fontFamily: "'Space Mono', monospace" }}
+    />
+  ));
   return (
-    <div className={showChords ? "space-y-2" : "space-y-1"}>
+    <div className={gap}>
       {section?.trim() && (
         <p className={`text-xs uppercase tracking-widest ${mutedClass}`}>{section}</p>
       )}
-      {lines.map((line, j) => (
-        <ChordLine
-          key={j}
-          line={
-            chordConfig && chordConfig.writtenKey !== chordConfig.key
-              ? transposeLyrics(line, chordConfig.writtenKey, chordConfig.key)
-              : line
-          }
-          chords={chords}
-          show={showChords}
-          role={roles?.[j]}
-          lang={langs?.[j]}
-          style={lineSerifStyle(serifFont, line, langs?.[j])}
-          roleMark={!!roleStyle?.marks && !!roles && startsRoleRun(roles, j)}
-          className={`leading-relaxed ${roleLineClass(roles, j, roleStyle?.align)}`}
-          chordClassName="text-[0.7em] font-semibold"
-          chordStyle={{ fontFamily: "'Space Mono', monospace" }}
-        />
-      ))}
+      {follow
+        ? follow.counts.map((n, i) => {
+            const from = follow.counts.slice(0, i).reduce((a, b) => a + b, 0);
+            return (
+              <FollowSlide
+                key={i}
+                live={i === follow.live}
+                isDark={isDark}
+                onPick={follow.pick && (() => follow.pick?.(i))}
+                marks={roleStyle?.marks}
+                className={gap}
+              >
+                {rows.slice(from, from + n)}
+              </FollowSlide>
+            );
+          })
+        : rows}
     </div>
   );
 }

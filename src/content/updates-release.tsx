@@ -21,6 +21,78 @@ export function FeatureItem({ children }: { children: ReactNode }) {
 const sectionCls = "mt-8 text-xl";
 const subCls = "mono mt-5 text-xs uppercase tracking-wider opacity-80";
 
+/** The band, the leader's band views, foot pedals, and minor keys with a
+ *  capo. Not released yet: the date and copy are placeholders until it
+ *  ships. One `<li>`, above AppStoreEntry. */
+export function BandEntry() {
+  return (
+    <li className="border-t border-[var(--brand-white)]/20 pt-8">
+      <div className="text-2xl">Coming soon</div>
+
+      <div className={sectionCls}>Features</div>
+
+      <div className={subCls}>Band</div>
+      <ul className="mt-2 space-y-1">
+        <FeatureItem>
+          Turn on the band from the remote, Present or the presenter, and share the band link.
+          Musicians open it on their phones, with no account, and follow along as you move the
+          slides
+        </FeatureItem>
+        <FeatureItem>
+          The band sees the whole gathering the way the gathering link lays it out: songs with
+          chords, Call and Response, Multi-Language, Bible passages, messages, pictures and videos.
+          Videos play muted, in step with the screen
+        </FeatureItem>
+        <FeatureItem>
+          Musicians can look ahead or back without being pulled away. Back to live takes them to the
+          live slide again
+        </FeatureItem>
+        <FeatureItem>
+          Each musician picks their own key, capo, chord letters or numbers, languages and text
+          size, kept on their phone for each song
+        </FeatureItem>
+        <FeatureItem>
+          Set the key and capo for each song from your band view, and every band phone starts on
+          them. Reset puts a song back on yours, or on the song&rsquo;s own key
+        </FeatureItem>
+        <FeatureItem>
+          Lead the band with no screen: Band in Present makes your phone the leader, with the
+          video&rsquo;s sound
+        </FeatureItem>
+      </ul>
+
+      <div className={subCls}>Presenter View</div>
+      <ul className="mt-2 space-y-1">
+        <FeatureItem>
+          A Band view beside Screen and Phone shows what the band sees and drives the slides, with
+          the band switch in the header
+        </FeatureItem>
+        <FeatureItem>
+          The Go live dialog has the band switch and a Band tab with its QR code
+        </FeatureItem>
+        <FeatureItem>Next and Previous carry on into the next item of the gathering</FeatureItem>
+      </ul>
+
+      <div className={subCls}>Foot Pedal</div>
+      <ul className="mt-2 space-y-1">
+        <FeatureItem>
+          A Bluetooth page-turning pedal or a presentation clicker moves the slides from the phone
+          remote or the presenter, whichever mode it&rsquo;s in. On a video, the first press plays
+          it and the next moves on
+        </FeatureItem>
+      </ul>
+
+      <div className={subCls}>Chords</div>
+      <ul className="mt-2 space-y-1">
+        <FeatureItem>Minor keys: choose one from the key menu in the set editor</FeatureItem>
+        <FeatureItem>
+          A capo on phones: the chords show as the shapes you play at that fret
+        </FeatureItem>
+      </ul>
+    </li>
+  );
+}
+
 /** November 25, 2026: the iOS app on the App Store, the phone layout, Donate, and fixes. One `<li>`, above UsernamesEntry. */
 export function AppStoreEntry() {
   return (

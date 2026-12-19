@@ -7,7 +7,13 @@
 // Shared by the presenter grid, live navigation and the phone viewer so they
 // all agree on the order.
 
-import { groupSlides, sectionLabel, type SectionSlide, type SlideGroup } from "./sections";
+import {
+  groupSlides,
+  hiddenSlideIds,
+  sectionLabel,
+  type SectionSlide,
+  type SlideGroup,
+} from "./sections";
 
 export type Arrangement = string[];
 
@@ -147,6 +153,25 @@ export function stepArranged(
     if ((written.get(seq[j].slideId) ?? Infinity) < at) return seq[j];
   }
   return null;
+}
+
+/** The desktop presenter's Next / Previous inside the live set (keyboard,
+ *  foot pedal or clicker): through `arrangement` when the set plays one (an
+ *  arranged song, repeats included), otherwise the written order, skipping
+ *  slides in the sections hidden with the eye. Null at either end. */
+export function stepInSet(
+  slides: SectionSlide[],
+  current: ArrangedPos,
+  dir: 1 | -1,
+  arrangement: Arrangement | null,
+  hiddenKeys: string[] = [],
+): ArrangedPos | null {
+  if (arrangement) return stepArranged(slides, arrangedSequence(slides, arrangement), current, dir);
+  const hidden = hiddenSlideIds(slides, hiddenKeys);
+  let j = slides.findIndex((s) => s.id === current.slideId) + dir;
+  while (j >= 0 && j < slides.length && hidden.has(slides[j].id ?? "")) j += dir;
+  const id = slides[j]?.id;
+  return id ? { slideId: id, occ: 0 } : null;
 }
 
 /** 1-based place of `current` in the arranged run, or null when it isn't in it. */

@@ -68,6 +68,7 @@ import { moveSlideKeepingSections, movedSlideId } from "./sections";
 import { hasInlineImages, migrateSetImagesToR2 } from "./migrate-images";
 import { pushRetryDelay } from "./push-retry";
 import { hapticRhythm } from "./haptics";
+import { parseLeadBySet, type LeadBySet } from "./lead-chords";
 
 function uid() {
   return crypto.randomUUID();
@@ -402,6 +403,9 @@ interface LibraryState {
   /** Push the leader's song arrangements (set id → ordered section keys) the
    *  same way, for the phone view. Saved per gathering, like hidden sections. */
   pushArrangements: (gatheringId: string, bySet: Record<string, string[]>) => Promise<void>;
+  /** Push the leader's key and capo per song (see lib/lead-chords.ts) the same
+   *  way, for the phone view. Saved per gathering, never on the song. */
+  pushLeadChords: (gatheringId: string, bySet: LeadBySet) => Promise<void>;
   /** Hydrate local `is_live` from Supabase (the source of truth). Call on
    *  login / session restore. No-op when signed out. */
   refreshLiveState: () => Promise<void>;
@@ -1364,6 +1368,25 @@ export const useLibrary = create<LibraryState>()((set, get) => ({
     if (error) console.error("[pushArrangements] error:", error);
   },
 
+  pushLeadChords: async (gatheringId, bySet) => {
+    const session = useAuthStore.getState().session;
+    if (!session) return;
+    // Same rules as pushArrangements: only this gathering's sets, no updatedAt
+    // bump, never written back as content.
+    const target = get().gatherings[gatheringId];
+    const allowed = new Set(target?.setIds ?? []);
+    const scoped: LeadBySet = {};
+    for (const [setId, lead] of Object.entries(bySet)) {
+      if (allowed.has(setId)) scoped[setId] = lead;
+    }
+    const update = supabase
+      .from("gatherings")
+      .update({ lead_chords: scoped })
+      .eq("id", gatheringId);
+    const { error } = await (target?.shared ? update : update.eq("user_id", session.user.id));
+    if (error) console.error("[pushLeadChords] error:", error);
+  },
+
   refreshLiveState: async () => {
     const session = useAuthStore.getState().session;
     if (!session) return;
@@ -1464,8 +1487,15 @@ const GATHERING_SECTIONS_KEY = "gathering-sections-v1";
 type BySet = Record<string, string[]>;
 type ByGathering = Record<string, BySet>;
 
-function readGatheringSections(): { hidden: ByGathering; arranged: ByGathering } {
-  const empty = { hidden: {}, arranged: {} };
+interface SectionsState {
+  hidden: ByGathering;
+  arranged: ByGathering;
+  /** The leader's key and capo per song (lib/lead-chords.ts), by gathering. */
+  lead: Record<string, LeadBySet>;
+}
+
+function readGatheringSections(): SectionsState {
+  const empty: SectionsState = { hidden: {}, arranged: {}, lead: {} };
   if (typeof window === "undefined") return empty;
   try {
     const raw = sessionStorage.getItem(GATHERING_SECTIONS_KEY);
@@ -1474,19 +1504,19 @@ function readGatheringSections(): { hidden: ByGathering; arranged: ByGathering }
   return empty;
 }
 
-function writeGatheringSections(hidden: ByGathering, arranged: ByGathering) {
+function writeGatheringSections({ hidden, arranged, lead }: SectionsState) {
   try {
-    sessionStorage.setItem(GATHERING_SECTIONS_KEY, JSON.stringify({ hidden, arranged }));
+    sessionStorage.setItem(GATHERING_SECTIONS_KEY, JSON.stringify({ hidden, arranged, lead }));
   } catch {}
 }
 
-interface GatheringSectionsStore {
-  hidden: ByGathering;
-  arranged: ByGathering;
+interface GatheringSectionsStore extends SectionsState {
   /** Gatherings whose saved state has been read this page load (or can't be). */
   loaded: Record<string, true>;
   setHidden: (gatheringId: string, setId: string, keys: string[]) => void;
   setArrangement: (gatheringId: string, setId: string, keys: string[]) => void;
+  /** Replace a gathering's leader key and capo choices. */
+  setLead: (gatheringId: string, bySet: LeadBySet) => void;
   /** Replace a gathering's state with its saved copy, and mark it loaded. */
   hydrate: (gatheringId: string, hidden: BySet, arranged: BySet) => void;
   markLoaded: (gatheringId: string) => void;
@@ -1497,20 +1527,26 @@ export const useGatheringSections = create<GatheringSectionsStore>((set) => ({
   setHidden: (gid, setId, keys) =>
     set((s) => {
       const hidden = { ...s.hidden, [gid]: { ...s.hidden[gid], [setId]: keys } };
-      writeGatheringSections(hidden, s.arranged);
+      writeGatheringSections({ ...s, hidden });
       return { hidden };
     }),
   setArrangement: (gid, setId, keys) =>
     set((s) => {
       const arranged = { ...s.arranged, [gid]: { ...s.arranged[gid], [setId]: keys } };
-      writeGatheringSections(s.hidden, arranged);
+      writeGatheringSections({ ...s, arranged });
       return { arranged };
+    }),
+  setLead: (gid, bySet) =>
+    set((s) => {
+      const lead = { ...s.lead, [gid]: bySet };
+      writeGatheringSections({ ...s, lead });
+      return { lead };
     }),
   hydrate: (gid, h, a) =>
     set((s) => {
       const hidden = { ...s.hidden, [gid]: h };
       const arranged = { ...s.arranged, [gid]: a };
-      writeGatheringSections(hidden, arranged);
+      writeGatheringSections({ ...s, hidden, arranged });
       return { hidden, arranged, loaded: { ...s.loaded, [gid]: true } };
     }),
   markLoaded: (gid) => set((s) => ({ loaded: { ...s.loaded, [gid]: true } })),
@@ -1550,6 +1586,18 @@ export async function loadGatheringSections(gatheringId: string): Promise<void> 
     (data.hidden_sections as BySet | null) ?? {},
     (data.arrangements as BySet | null) ?? {},
   );
+  // The leader's keys and capo, read on their own: a database without the
+  // lead_chords column yet (2026-12-11-lead-chords.sql) must not stop the
+  // sections above from loading. Then the tab's own copy stands.
+  const lead = await supabase
+    .from("gatherings")
+    .select("lead_chords")
+    .eq("id", gatheringId)
+    .eq("user_id", session.user.id)
+    .maybeSingle();
+  if (!lead.error && lead.data) {
+    store.setLead(gatheringId, parseLeadBySet(lead.data.lead_chords));
+  }
 }
 
 // Ephemeral, non-persisted preview of the song template while the editor is
@@ -1786,7 +1834,28 @@ function liveSnapshot(s: LiveState): LiveState {
  *  re-render the output window for no reason. */
 function adoptLive(next: LiveState) {
   if (JSON.stringify(liveSnapshot(useLive.getState())) === JSON.stringify(next)) return;
-  useLive.setState(next);
+  adopting = true;
+  try {
+    useLive.setState(next);
+  } finally {
+    adopting = false;
+  }
+}
+
+let adopting = false;
+/** Inside a `useLive` subscription: whether this change came from another
+ *  window of this browser, rather than being made in this one. */
+export function isAdoptedLive(): boolean {
+  return adopting;
+}
+
+/** When the live slide last changed in this browser (ms; 0 = unknown). */
+export function liveChangedAt(): number {
+  try {
+    return Number(localStorage.getItem(CHANGED_AT_KEY)) || 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** Re-read live state from storage. `localStorage` is the durable copy, so this

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  sameKey,
   boxOffsetLine,
   breakLineAtBoxOffset,
   chordProKey,
@@ -1219,5 +1220,14 @@ describe("toChordSegments", () => {
       { chord: undefined, text: "sound", space: true },
       { chord: "D", text: "", space: false },
     ]);
+  });
+});
+
+describe("sameKey", () => {
+  it("matches a key however it's spelled, and nothing else", () => {
+    expect(sameKey("Bb", "A#")).toBe(true);
+    expect(sameKey("G", "G")).toBe(true);
+    expect(sameKey("G", "A")).toBe(false);
+    expect(sameKey("H", "H")).toBe(false);
   });
 });

@@ -2,13 +2,25 @@ import { describe, expect, it } from "vitest";
 import {
   PartsBuffer,
   contentHash,
+  haveParam,
+  parseHave,
   parseMessage,
+  partsToReplay,
   reconnectDelay,
   roomPath,
   screenLinkUrl,
   splitSet,
 } from "../remote-protocol";
-import { centredIndex, gatheringRun, runIndex, slotSections, stepRun } from "../remote-run";
+import {
+  centredIndex,
+  crossSet,
+  gatheringRun,
+  remapRunIndex,
+  runIndex,
+  runKey,
+  slotSections,
+  stepRun,
+} from "../remote-run";
 import type { Set as PhytoSet, Slide } from "../types";
 
 const lyric = (id: string, section?: string): Slide => ({ id, kind: "lyric", section });
@@ -73,6 +85,35 @@ describe("set parts", () => {
   it("the hash changes with the content", () => {
     expect(contentHash("abc")).toBe(contentHash("abc"));
     expect(contentHash("abc")).not.toBe(contentHash("abd"));
+  });
+});
+
+describe("reconnecting watchers (have)", () => {
+  it("the held set versions ride in the room address and read back", () => {
+    const have = { "set-1": "abc12", "set-2": "z9" };
+    const path = roomPath("my-church", "band", have);
+    expect(path).toBe("/screen-room/my-church?role=band&have=set-1.abc12%2Cset-2.z9");
+    const q = new URL(path, "https://x.test").searchParams.get("have");
+    expect(parseHave(q)).toEqual(have);
+    expect(haveParam({})).toBe("");
+    expect(roomPath("my-church", "band", {})).toBe("/screen-room/my-church?role=band");
+  });
+
+  it("anything malformed is skipped, so the worst case is a full replay", () => {
+    expect(parseHave(null)).toEqual({});
+    expect(parseHave("nodot,.v,id.,ok.v1")).toEqual({ ok: "v1" });
+  });
+
+  it("replays only the sets the watcher doesn't hold at the room's version", () => {
+    const a = splitSet(song("a", [lyric("x")]), 20);
+    const b = splitSet(song("b", [lyric("y")]), 20);
+    const c = splitSet(song("c", [lyric("z")]), 20);
+    const room = { a: a[0].v, b: b[0].v }; // c is still arriving
+    const watcher = { a: a[0].v, b: "older", c: c[0].v };
+    const sent = partsToReplay([...a, ...b, ...c], room, watcher);
+    expect(new Set(sent.map((p) => p.id))).toEqual(new Set(["b", "c"]));
+    expect(sent).toHaveLength(b.length + c.length);
+    expect(partsToReplay([...a, ...b], room, {})).toHaveLength(a.length + b.length);
   });
 });
 
@@ -155,5 +196,76 @@ describe("gathering run", () => {
     expect(centredIndex(items, 0, 100)).toBe(0);
     expect(centredIndex(items, 160, 100)).toBe(2);
     expect(centredIndex([], 0, 100)).toBe(-1);
+  });
+});
+
+describe("remapRunIndex", () => {
+  // An edit to an earlier song moves every later slide: the remote keeps
+  // following the same slide, not the same number.
+  const a2 = song("a", [lyric("a1"), lyric("a2")]);
+  const a3 = song("a", [lyric("a1"), lyric("a2"), lyric("a3")]);
+  const b = song("b", [lyric("b1"), lyric("b2")]);
+  const before = gatheringRun(["a", "b"], { a: a2, b });
+  const after = gatheringRun(["a", "b"], { a: a3, b });
+
+  it("finds the same slide after an earlier song grows", () => {
+    expect(runKey(before[3])).toBe("b:b2:0");
+    expect(remapRunIndex(before, after, 3)).toBe(4);
+    expect(after[4].slideId).toBe("b2");
+  });
+
+  it("finds it after a song is added in front", () => {
+    const c = song("c", [lyric("c1")]);
+    const added = gatheringRun(["c", "a", "b"], { a: a2, b, c });
+    expect(remapRunIndex(before, added, 2)).toBe(3);
+    expect(added[3].slideId).toBe("b1");
+  });
+
+  it("picks the nearest copy when a set appears twice", () => {
+    const twice = gatheringRun(["b", "a", "b"], { a: a2, b });
+    const twiceMore = gatheringRun(["b", "a", "b"], { a: a3, b });
+    expect(remapRunIndex(twice, twiceMore, 4)).toBe(5);
+    expect(remapRunIndex(twice, twiceMore, 0)).toBe(0);
+  });
+
+  it("keeps the index in range when the slide is gone", () => {
+    const gone = gatheringRun(["a"], { a: a2, b });
+    expect(remapRunIndex(before, gone, 3)).toBe(1);
+    expect(remapRunIndex(before, [], 3)).toBe(-1);
+    expect(remapRunIndex(before, after, -1)).toBe(-1);
+  });
+});
+
+describe("crossSet", () => {
+  // The desktop presenter's pedal at either end of a song: on into the next
+  // item of the gathering, or back to the previous one's last slide.
+  const a = song("a", [lyric("a1", "Verse"), lyric("a2", "Chorus")]);
+  const b = song("b", [lyric("b1"), lyric("b2")]);
+  const v: PhytoSet = { ...song("v", [lyric("v1")]), kind: "media" };
+  const sets = { a, b, v };
+  const at = (setId: string, slideId: string, slideOcc = 0) => ({ setId, slideId, slideOcc });
+
+  it("steps from a song's last slide to the next item's first", () => {
+    const run = gatheringRun(["a", "v", "b"], sets);
+    expect(crossSet(run, at("a", "a2"), 1)).toMatchObject({ setId: "v", slideId: "v1" });
+    expect(crossSet(run, at("v", "v1"), 1)).toMatchObject({ setId: "b", slideId: "b1" });
+  });
+
+  it("steps back to the previous item's last slide", () => {
+    const run = gatheringRun(["a", "v", "b"], sets);
+    expect(crossSet(run, at("b", "b1"), -1)).toMatchObject({ setId: "v", slideId: "v1" });
+    expect(crossSet(run, at("v", "v1"), -1)).toMatchObject({ setId: "a", slideId: "a2" });
+  });
+
+  it("lands on the last slide as arranged, repeats included", () => {
+    const run = gatheringRun(["a", "b"], sets, { a: ["Verse#0", "Chorus#0", "Chorus#0"] });
+    expect(crossSet(run, at("b", "b1"), -1)).toMatchObject({ slideId: "a2", occ: 1 });
+  });
+
+  it("stops at either end of the gathering, and outside it", () => {
+    const run = gatheringRun(["a", "b"], sets);
+    expect(crossSet(run, at("b", "b2"), 1)).toBeNull();
+    expect(crossSet(run, at("a", "a1"), -1)).toBeNull();
+    expect(crossSet(run, at("v", "v1"), 1)).toBeNull();
   });
 });

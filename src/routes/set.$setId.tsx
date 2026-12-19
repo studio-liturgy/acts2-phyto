@@ -84,16 +84,19 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ChordLine } from "@/components/ChordLine";
 import {
   boxOffsetLine,
   breakLineAtBoxOffset,
-  chordProKey,
+  chordProKeyTag,
   chordToNumber,
   clearChordsAtBoxOffset,
-  diatonicChords,
+  keyChoices,
+  keyChords,
+  keyName,
   stripChords,
   hideChords,
   inlineToChordRows,
@@ -103,13 +106,12 @@ import {
   caretAfterLyricEdit,
   caretAfterRowEdit,
   lyricCaretForStoredLine,
-  normaliseKeyTag,
+  parseKeyTag,
   numberToChord,
   readChordRows,
   reapplyChords,
   guessKey,
   hasChords,
-  KEYS,
   normaliseChordSheet,
   renderChord,
   transposeLyrics,
@@ -1891,11 +1893,15 @@ function ChordControls({
   // Transposing rewrites the chords in the lyrics themselves and carries `key`
   // along with them, so the Key box always states what is actually stored.
   // That is what lets numbers be derived without a separate "written in" key.
-  const changeKey = (next: string) => {
-    if (!chords || next === chords.key) return;
-    if (onTranspose) onTranspose(chords.key, next);
-    else onLyricsChange(transposeLyrics(lyrics, chords.key, next));
-    updateSet(setId, { chords: { ...chords, key: next } });
+  // A minor key is stored as its relative major (Am is C, minor), so
+  // relabelling a song in C as Am moves no chords; any other pick transposes.
+  const changeKey = (next: string, minor: boolean) => {
+    if (!chords || (next === chords.key && minor === !!chords.minor)) return;
+    if (next !== chords.key) {
+      if (onTranspose) onTranspose(chords.key, next);
+      else onLyricsChange(transposeLyrics(lyrics, chords.key, next));
+    }
+    updateSet(setId, { chords: { ...chords, key: next, minor: minor || undefined } });
   };
 
   // NB: turning chords on automatically is driven from handleLyricsChange, not
@@ -1939,25 +1945,29 @@ function ChordControls({
                         pill's right edge rather than hugging it. */}
                   {/* No `uppercase` here: it's a CSS transform, and it would
                         render the lowercase b in Db/Eb/Ab/Bb as a capital B —
-                        indistinguishable from the note B. KEYS is already
+                        indistinguishable from the note B. The key names are already
                         correctly cased. */}
                   <button
                     className={`pill mono flex items-center gap-1.5 border border-foreground bg-background tracking-wider transition hover:bg-muted ${phone ? "h-6 pl-2.5 pr-2 text-[10px]" : "h-7 pl-3 pr-2.5 text-xs"}`}
                   >
-                    {chords.key}
+                    {keyName(chords.key, chords.minor)}
                     <ChevronDown className="h-3 w-3 shrink-0" />
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="min-w-0">
-                  {KEYS.map((k) => (
-                    <DropdownMenuItem
-                      key={k}
-                      onClick={() => changeKey(k)}
-                      className="mono text-xs tracking-wider focus:bg-[var(--brand-blue)] focus:text-[var(--brand-white)]"
-                    >
-                      {k}
-                    </DropdownMenuItem>
-                  ))}
+                {/* Major keys, then minor. Placeholder layout. */}
+                <DropdownMenuContent align="start" className="max-h-[60vh] min-w-0 overflow-y-auto">
+                  {[false, true].map((minor) => [
+                    minor && <DropdownMenuSeparator key="minor" />,
+                    ...keyChoices(minor).map(({ key, name }) => (
+                      <DropdownMenuItem
+                        key={name}
+                        onClick={() => changeKey(key, minor)}
+                        className="mono text-xs tracking-wider focus:bg-[var(--brand-blue)] focus:text-[var(--brand-white)]"
+                      >
+                        {name}
+                      </DropdownMenuItem>
+                    )),
+                  ])}
                 </DropdownMenuContent>
               </DropdownMenu>
             </>
@@ -1968,7 +1978,7 @@ function ChordControls({
               mousedown is swallowed so the textarea keeps focus and the caret
               stays where the user left it. */}
         <div className={`flex shrink-0 items-center gap-1.5 ${noPalette ? "hidden" : ""}`}>
-          {diatonicChords(chords.key).map((c) => (
+          {keyChords(chords.key, chords.minor).map((c) => (
             <button
               key={c}
               type="button"
@@ -2076,7 +2086,7 @@ function ChordSheet({ slides, chords }: { slides: Slide[]; chords: SongChords })
             "Numbers"
           ) : (
             <>
-              Key of <span className="normal-case">{chords.key}</span>
+              Key of <span className="normal-case">{keyName(chords.key, chords.minor)}</span>
             </>
           )}
         </span>
@@ -2745,7 +2755,10 @@ function Importers({
         // A ChordPro file that states its own key is trusted over a guess
         // from the chords it happens to use — it's what the chart was
         // actually written in, not a frequency count's best approximation.
-        fresh = { key: chordProKey(pasted) ?? guessKey(folded) ?? "G", display: "letters" };
+        const tag = chordProKeyTag(pasted);
+        fresh = tag
+          ? { key: tag.key, display: "letters", ...(tag.minor ? { minor: true } : {}) }
+          : { key: guessKey(folded) ?? "G", display: "letters" };
       }
       updateSet(setId, { chords: current ? { ...current, hidden: false } : fresh });
     }
@@ -2974,14 +2987,15 @@ function Importers({
                           // G, so it came out a fourth off.
                           const currentChords = useLibrary.getState().sets[setId]?.chords;
                           const chordsCurrentlyOn = !!currentChords && !currentChords.hidden;
-                          const importedKey =
-                            (s.key ? normaliseKeyTag(s.key) : null) ?? guessKey(imported);
+                          const importedTag = s.key ? parseKeyTag(s.key) : null;
+                          const importedKey = importedTag?.key ?? guessKey(imported);
                           updateSet(setId, {
                             name: s.title,
                             ...(hasChords(imported) && importedKey
                               ? {
                                   chords: {
                                     key: importedKey,
+                                    minor: importedTag?.minor || undefined,
                                     display: currentChords?.display ?? "letters",
                                     hidden: !chordsCurrentlyOn,
                                   },

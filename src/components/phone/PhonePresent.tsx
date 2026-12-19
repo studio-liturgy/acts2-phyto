@@ -22,11 +22,16 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentType,
   type CSSProperties,
   type ReactNode,
 } from "react";
 import { PhoneBackHeader, PhoneScreen } from "@/components/phone/PhoneChrome";
 import { SlideView } from "@/components/SlideView";
+import { BandControls, BandToggle } from "@/components/BandControls";
+import { BandView } from "@/components/BandView";
+import { PhoneViewer } from "@/components/PhoneViewer";
+import { CopyLinkButton } from "@/components/CopyLinkButton";
 import { RemoteIcon } from "@/components/RemoteIcon";
 import { NumberStepper } from "@/components/NumberStepper";
 import { SongLanguageBar } from "@/components/SongLanguageBar";
@@ -71,11 +76,17 @@ import { useNativeApp } from "@/hooks/use-native-app";
 import { useNoAccount } from "@/lib/no-account";
 import { useIsSignedIn } from "@/lib/authStore";
 import { useRemote } from "@/lib/remote-client";
-import { screenLinkUrl } from "@/lib/remote-protocol";
+import { usePedal } from "@/hooks/use-pedal";
+import { pedalVideo } from "@/lib/pedal";
+import { bandLinkUrl, screenLinkUrl } from "@/lib/remote-protocol";
+import { toPhoneSet } from "@/lib/gathering-phone-sets";
+import { listenVideoTime, useVideoClock, useVideoTime } from "@/lib/video-time";
 import {
   centredIndex,
   gatheringRun,
+  remapRunIndex,
   runIndex,
+  runKey,
   slotSections,
   stepRun,
   type RunPos,
@@ -126,6 +137,7 @@ export function PhonePresent() {
   const status = useRemote((s) => s.status);
   const remoteSlug = useRemote((s) => s.slug);
   const remoteGathering = useRemote((s) => s.gatheringId);
+  const leading = useRemote((s) => s.leading);
   const isSignedIn = useIsSignedIn();
   const nativeApp = useNativeApp() !== null;
   const noAccount = useNoAccount() && !isSignedIn;
@@ -147,79 +159,87 @@ export function PhonePresent() {
     if (liveId !== remoteGathering) useRemote.getState().start(liveId, share.slug);
   }, [status, liveId, share.slug, remoteSlug, remoteGathering]);
 
-  useWakeLock(status !== "idle" || !!localId);
+  useWakeLock(status !== "idle" || !!localId || leading);
   const loaded = useLibrary((s) => s.libraryLoaded);
 
   if (!loaded) {
     return <PhoneScreen tab="present">{null}</PhoneScreen>;
   }
-  if (localId && gatherings[localId]) return <LocalPresent gatheringId={localId} />;
+  if (localId && gatherings[localId]) {
+    // Live, the band can follow this device too.
+    return (
+      <LocalPresent
+        gatheringId={localId}
+        slug={localId === liveId ? (share.slug ?? undefined) : undefined}
+      />
+    );
+  }
   if (!targetId) return <Navigate to="/" search={{ tab: "gatherings" }} replace />;
+
+  if (leading && remoteGathering && remoteSlug) {
+    return <BandLead gatheringId={remoteGathering} slug={remoteSlug} />;
+  }
 
   if (status === "idle" || status === "denied") {
     const startRemote = () =>
       liveId && share.slug && useRemote.getState().start(liveId, share.slug);
     const startPresent = () => useLocalPresent.getState().start(targetId);
-    // The browser: Remote alone (no way to reach a TV from here), its words
-    // travelling around it as in the app.
-    if (!choices.present) {
-      return (
-        <PhoneScreen tab="present">
-          <div className="flex h-full flex-col px-6 pb-6 pt-[calc(env(safe-area-inset-top,0px)+1.25rem)]">
-            <div className="flex min-h-0 flex-1 items-center justify-center [container-type:size]">
-              <PresentCircle
-                label="Remote"
-                arcText="Control another device's screen"
-                disabled={!share.slug}
-                onClick={startRemote}
-                className="w-[min(92cqw,80cqh)]"
-              />
-            </div>
-            <p className={NOTE}>
-              {status === "denied"
-                ? "Couldn't connect as the remote. Sign in again, then tap Remote."
-                : REMOTE_NOTE}
-            </p>
-          </div>
-        </PhoneScreen>
-      );
-    }
-    // The app: Present (this device) top right, Remote bottom left, glowing
-    // in turn; without an account, Present alone in the middle. No header.
+    const startBand = () =>
+      liveId && share.slug && useRemote.getState().leadBand(liveId, share.slug);
+    // The circles offered, glowing in turn: Present (this device) only in
+    // the app; Remote and Band with a gathering live. Placeholder: Band's
+    // circle and its words are still to be designed.
+    const circles = [
+      choices.present && { label: "Present", arcText: "From this device", onClick: startPresent },
+      choices.remote && {
+        label: "Remote",
+        arcText: "Control another device's screen",
+        onClick: startRemote,
+        disabled: !share.slug,
+      },
+      choices.band && {
+        label: "Band",
+        arcText: "Lead the band with no screen",
+        onClick: startBand,
+        disabled: !share.slug,
+      },
+    ].filter((c) => !!c);
+    // One in the middle; two corner to corner; three zigzagging down.
+    const places =
+      circles.length === 1
+        ? ["left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[min(92cqw,80cqh)]"]
+        : circles.length === 2
+          ? ["right-0 top-0 w-[min(84cqw,54cqh)]", "bottom-0 left-0 w-[min(84cqw,54cqh)]"]
+          : [
+              "right-0 top-0 w-[min(66cqw,38cqh)]",
+              "left-0 top-1/2 -translate-y-1/2 w-[min(66cqw,38cqh)]",
+              "bottom-0 right-0 w-[min(66cqw,38cqh)]",
+            ];
+    const browserOnly = !choices.present;
     return (
       <PhoneScreen tab="present">
-        <div className="flex h-full flex-col px-4 pb-6 pt-[calc(env(safe-area-inset-top,0px)+1.25rem)]">
+        <div
+          className={`flex h-full flex-col pb-6 pt-[calc(env(safe-area-inset-top,0px)+1.25rem)] ${
+            browserOnly ? "px-6" : "px-4"
+          }`}
+        >
           <div className="relative min-h-0 flex-1 [container-type:size]">
-            {choices.remote ? (
-              <>
-                <PresentCircle
-                  label="Present"
-                  arcText="From this device"
-                  onClick={startPresent}
-                  className="absolute right-0 top-0 w-[min(84cqw,54cqh)]"
-                />
-                <PresentCircle
-                  label="Remote"
-                  arcText="Control another device's screen"
-                  disabled={!share.slug}
-                  onClick={startRemote}
-                  offset
-                  className="absolute bottom-0 left-0 w-[min(84cqw,54cqh)]"
-                />
-              </>
-            ) : (
-              <div className="flex h-full items-center justify-center">
-                <PresentCircle
-                  label="Present"
-                  arcText="From this device"
-                  onClick={startPresent}
-                  className="w-[min(92cqw,80cqh)]"
-                />
-              </div>
-            )}
+            {circles.map((c, i) => (
+              <PresentCircle
+                key={c.label}
+                label={c.label}
+                arcText={c.arcText}
+                onClick={c.onClick}
+                disabled={c.disabled}
+                phase={i / circles.length}
+                className={`absolute ${places[i]}`}
+              />
+            ))}
           </div>
-          {status === "denied" && (
+          {status === "denied" ? (
             <p className={NOTE}>Couldn't connect as the remote. Sign in again, then tap Remote.</p>
+          ) : (
+            browserOnly && <p className={NOTE}>{REMOTE_NOTE}</p>
           )}
         </div>
       </PhoneScreen>
@@ -236,16 +256,16 @@ function PresentCircle({
   arcText,
   onClick,
   disabled = false,
-  offset = false,
+  phase = 0,
   className = "",
 }: {
   label: string;
   arcText: string;
   onClick: () => void;
   disabled?: boolean;
-  /** The second circle: glows while the first fades (half of the 8 s pulse later),
-   *  and its words start on the opposite side. */
-  offset?: boolean;
+  /** Where in the 8 s pulse this circle glows, as a share of it (the circles
+   *  glow in turn), and where on the ring its words start. */
+  phase?: number;
   className?: string;
 }) {
   const id = `ring-${label.toLowerCase()}`;
@@ -267,7 +287,7 @@ function PresentCircle({
             fill="currentColor"
             style={{ fontSize: 4.2, letterSpacing: "0.08em" }}
           >
-            <textPath href={`#${id}`} startOffset={offset ? "50%" : "0%"}>
+            <textPath href={`#${id}`} startOffset={`${phase * 100}%`}>
               {arcText}
             </textPath>
           </text>
@@ -277,7 +297,7 @@ function PresentCircle({
           disabled={disabled}
           onClick={onClick}
           aria-label={`${label}: ${arcText}`}
-          style={offset ? { animationDelay: "-4s" } : undefined}
+          style={phase ? { animationDelay: `${-8 * phase}s` } : undefined}
           className="mono absolute inset-[12%] flex animate-[present-glow_8s_cubic-bezier(0.83,0,0.17,1)_infinite] items-center justify-center rounded-full bg-foreground text-sm uppercase tracking-wider text-background transition active:opacity-80 disabled:opacity-40"
         >
           {label}
@@ -361,8 +381,15 @@ function useTvConnected(): boolean {
 /** Present from this device: the Remote's controls, driving this phone's own
  *  live slides, which the app puts on a TV connected by AirPlay or a cable.
  *  Until a TV connects (and again if it drops), the steps to connect one. */
-function LocalPresent({ gatheringId }: { gatheringId: string }) {
+function LocalPresent({ gatheringId, slug }: { gatheringId: string; slug?: string }) {
   const tv = useTvConnected();
+  // Live, this phone drives the room as the desktop presenter does, so the
+  // band follows it; the TV's own window reports where a video is, for the
+  // band to play along.
+  useEffect(() => {
+    if (slug) useRemote.getState().joinAsPresenter(gatheringId, slug);
+  }, [gatheringId, slug]);
+  useEffect(() => listenVideoTime(), []);
   // Once per TV connection (not on every visit to the tab): a pop-up that
   // iOS shows the phone's own screen on the TV while another app is open.
   const [warn, setWarn] = useState(false);
@@ -429,7 +456,7 @@ function LocalPresent({ gatheringId }: { gatheringId: string }) {
   );
   return (
     <PhoneScreen header={header} scroll={false}>
-      <Deck gatheringId={gatheringId} />
+      <Deck gatheringId={gatheringId} slug={slug} />
       <AlertDialog open={warn} onOpenChange={setWarn}>
         <AlertDialogContent className="gap-0 rounded-3xl p-8">
           <AlertDialogTitle className="text-2xl font-normal leading-tight">
@@ -453,7 +480,7 @@ function LocalPresent({ gatheringId }: { gatheringId: string }) {
   );
 }
 
-function RemoteView({ gatheringId, slug }: { gatheringId: string; slug: string }) {
+export function RemoteView({ gatheringId, slug }: { gatheringId: string; slug: string }) {
   const status = useRemote((s) => s.status);
   // The last screen closing goes back to the link page.
   const showControls = status === "connected";
@@ -472,8 +499,36 @@ function RemoteView({ gatheringId, slug }: { gatheringId: string; slug: string }
     // Connected, the remote fills the screen itself and its Controls /
     // Settings tabs take the bottom bar's place.
     <PhoneScreen tab={showControls ? undefined : "present"} header={header} scroll={!showControls}>
-      {showControls ? <Deck gatheringId={gatheringId} /> : <ScreenLink slug={slug} />}
+      {showControls ? (
+        <Deck gatheringId={gatheringId} slug={slug} />
+      ) : status === "connecting" ? (
+        // Until the room says whether something already shows the slides (a
+        // desktop presenter), the link page would only flash up.
+        <RemoteConnecting />
+      ) : (
+        <ScreenLink slug={slug} />
+      )}
     </PhoneScreen>
+  );
+}
+
+/** Placeholder (design pass): the room hasn't answered yet. */
+function RemoteConnecting() {
+  return (
+    <div className="flex h-full flex-col px-6 pb-6 pt-[env(safe-area-inset-top,0px)]">
+      <div className="flex flex-1 flex-col items-center justify-center">
+        <p role="status" className="mono text-sm uppercase tracking-wider text-muted-foreground">
+          Connecting
+        </p>
+        <button
+          type="button"
+          onClick={() => useRemote.getState().stop()}
+          className="mono mt-8 w-full rounded-full border border-[var(--brand-red)] py-3 text-xs uppercase tracking-wider text-[var(--brand-red)] transition active:bg-[var(--brand-red)] active:text-[var(--brand-white)]"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -481,7 +536,6 @@ function RemoteView({ gatheringId, slug }: { gatheringId: string; slug: string }
 function ScreenLink({ slug }: { slug: string }) {
   const url =
     slug && typeof window !== "undefined" ? screenLinkUrl(window.location.origin, slug) : "";
-  const [copied, setCopied] = useState(false);
   const canShare = typeof navigator !== "undefined" && !!navigator.share;
   return (
     // The same frame as the Remote button's screen, so the note sits in the
@@ -502,19 +556,7 @@ function ScreenLink({ slug }: { slug: string }) {
           >
             {url || "Loading link"}
           </span>
-          <button
-            type="button"
-            disabled={!url}
-            onClick={() => {
-              navigator.clipboard.writeText(url);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 2000);
-            }}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-foreground text-background transition hover:opacity-90 disabled:opacity-40"
-            aria-label="Copy URL"
-          >
-            {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-          </button>
+          <CopyLinkButton url={url} />
         </div>
         {canShare && (
           <button
@@ -542,12 +584,18 @@ function ScreenLink({ slug }: { slug: string }) {
 
 /** Disconnect: beside the gathering's name once connected. Asks first, like
  *  End Session. (Before a screen connects, the link page has Cancel.) */
-function DisconnectButton() {
+export function DisconnectButton() {
+  // With a desktop presenter in the room, the screen follows it instead.
+  const presenter = useRemote((s) => s.presenters > 0);
   return (
     <ConfirmPill
       label="Disconnect"
       title="Disconnect the remote?"
-      body="The screen goes black until a remote connects again. The gathering stays live."
+      body={
+        presenter
+          ? "The screen keeps following the presenter on your computer. The gathering stays live."
+          : "The screen goes black until a remote connects again. The gathering stays live."
+      }
       onConfirm={() => useRemote.getState().stop()}
     />
   );
@@ -615,11 +663,49 @@ function ConfirmPill({
 /** The browse position (an index into the run). Module level, so leaving
  *  Present and coming back keeps it. */
 let sharedBrowse = -1;
-/** The Controls view's open tab, kept the same way. */
-let sharedTab: "controls" | "settings" = "controls";
+/** The Controls view's open tab, kept the same way. "band" is the band view,
+ *  there only while the band is on (else the controls show). */
+type RemoteTab = "controls" | "band" | "settings";
+let sharedTab: RemoteTab = "controls";
+
+/** Present's Band circle: leading the band from this phone with no screen.
+ *  The band view fills the screen under the gathering's name, following and
+ *  driving the live slide (a tap, Previous / Next, a pedal); Stop turns the
+ *  band off and leaves. */
+function BandLead({ gatheringId, slug }: { gatheringId: string; slug: string }) {
+  const header = (
+    <PhoneBackHeader
+      back="/"
+      title={<GatheringTitle gatheringId={gatheringId} />}
+      actions={
+        <ConfirmPill
+          label="Stop"
+          title="Turn the band off?"
+          body="Everyone following the band link is disconnected."
+          onConfirm={() => useRemote.getState().endBand()}
+        />
+      }
+    />
+  );
+  return (
+    <PhoneScreen header={header} scroll={false}>
+      <Deck gatheringId={gatheringId} slug={slug} lead />
+    </PhoneScreen>
+  );
+}
 
 /** Once a screen has connected: the remote. */
-function Deck({ gatheringId }: { gatheringId: string }) {
+// Exported for its tests (band-lead.test.tsx).
+export function Deck({
+  gatheringId,
+  slug,
+  lead = false,
+}: {
+  gatheringId: string;
+  slug?: string;
+  /** Leading the band with no screen: the band view alone. */
+  lead?: boolean;
+}) {
   const g = useLibrary((s) => s.gatherings[gatheringId]);
   const sets = useLibrary((s) => s.sets ?? NO_SETS);
   const hidden = useGatheringSections((s) => s.hidden[gatheringId]) ?? NONE;
@@ -643,11 +729,57 @@ function Deck({ gatheringId }: { gatheringId: string }) {
     haptic("firm");
     live.go(p.setId, p.slideId, p.occ);
   };
+  // A foot pedal or page turner paired with this phone: Next / Previous,
+  // hands free, the same as the big arrows. A video slide plays first, the
+  // way the desktop presenter does it (lib/pedal.ts).
+  usePedal(
+    (a) => {
+      if ("video" in a) {
+        haptic("firm");
+        live.setVideoPlaying(a.video === "play");
+      } else go(stepRun(run, liveAt, a.step));
+    },
+    {
+      video: () => {
+        const slide = live.setId
+          ? sets[live.setId]?.slides.find((s) => s.id === live.slideId)
+          : undefined;
+        return pedalVideo(slide?.kind, isVideoPlaying(live), !!live.videoEnded);
+      },
+    },
+  );
 
   return (
     <>
       <MediaAutoAdvance />
-      <Controls setIds={setIds} run={run} liveAt={liveAt} go={go} />
+      {lead && slug ? (
+        <div className="flex h-full flex-col">
+          <BandView
+            gatheringId={gatheringId}
+            setIds={setIds}
+            run={run}
+            liveAt={liveAt}
+            arranged={arranged}
+            hidden={hidden}
+            go={go}
+            prev={stepRun(run, liveAt, -1)}
+            next={stepRun(run, liveAt, 1)}
+            slug={slug}
+            lead
+          />
+        </div>
+      ) : (
+        <Controls
+          gatheringId={gatheringId}
+          setIds={setIds}
+          run={run}
+          liveAt={liveAt}
+          go={go}
+          arranged={arranged}
+          hidden={hidden}
+          slug={slug}
+        />
+      )}
     </>
   );
 }
@@ -784,16 +916,28 @@ function SectionRow({
   );
 }
 
-function Controls({
+// Exported for its tests (remote-controls.test.tsx).
+export function Controls({
+  gatheringId,
   setIds,
   run,
   liveAt,
   go,
+  arranged,
+  hidden,
+  slug,
 }: {
+  gatheringId: string;
   setIds: string[];
   run: RunPos[];
   liveAt: number;
   go: (p: RunPos | null) => void;
+  /** The gathering's song arrangements and hidden sections, by set id: the
+   *  band view plays each song in the same order as the slides. */
+  arranged: Record<string, string[]>;
+  hidden: Record<string, string[]>;
+  /** The share slug the screens (and the band link) follow, when connected. */
+  slug?: string;
 }) {
   const sets = useLibrary((s) => s.sets ?? NO_SETS);
   const live = useLive();
@@ -802,7 +946,16 @@ function Controls({
   const opening = () =>
     sharedBrowse >= 0 && sharedBrowse < run.length ? sharedBrowse : Math.max(0, liveAt);
   const [browse, setBrowse] = useState(opening);
-  const [tab, setTab] = useState<"controls" | "settings">(() => sharedTab);
+  const [tab, setTab] = useState<RemoteTab>(() => sharedTab);
+  // The band going on (here or on another device) opens the band view; the
+  // remote icon goes back to the controls and the guitar to the band view,
+  // the band staying on throughout.
+  const bandOn = useRemote((s) => s.band.on) && !!slug;
+  const [seenBand, setSeenBand] = useState(false);
+  if (bandOn !== seenBand) {
+    setSeenBand(bandOn);
+    if (bandOn) setTab("band");
+  }
   useEffect(() => {
     sharedTab = tab;
   }, [tab]);
@@ -827,12 +980,16 @@ function Controls({
   // A new live slide hides it in the same render, before the glide starts.
   // While the row follows a new live slide, reset stays off the whole way
   // (it lit up and faded on every Next); a finger on the row ends that.
+  // The live slide by what it is, not where it sits in the run: an edit to
+  // an earlier song moves every later slide's index without a new slide
+  // going live, and following the index yanked the row back mid-browse.
+  const liveKey = liveAt >= 0 && run[liveAt] ? runKey(run[liveAt]) : null;
   const [following, setFollowing] = useState(false);
-  const [seenLive, setSeenLive] = useState(liveAt);
-  if (seenLive !== liveAt) {
-    setSeenLive(liveAt);
+  const [seenLive, setSeenLive] = useState(liveKey);
+  if (seenLive !== liveKey) {
+    setSeenLive(liveKey);
     setSettled(false);
-    setFollowing(liveAt >= 0);
+    setFollowing(liveKey !== null);
   }
   useEffect(
     () => () => {
@@ -863,13 +1020,30 @@ function Controls({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   // A new live slide (a tap, Previous / Next, a section): the row follows it.
-  const prevLive = useRef(liveAt);
+  const prevLive = useRef(liveKey);
   useEffect(() => {
-    if (liveAt >= 0 && liveAt !== prevLive.current) centreOn(liveAt, true);
+    if (liveKey !== null && liveKey !== prevLive.current) centreOn(liveAt, true);
     else settleSoon(150);
-    prevLive.current = liveAt;
+    prevLive.current = liveKey;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveAt]);
+  }, [liveKey]);
+  // The run rebuilt (a song edited, added or taken out): the row stays on
+  // the same slides wherever those now sit.
+  const runSig = useMemo(() => run.map(runKey).join("|"), [run]);
+  const prevRun = useRef(run);
+  useLayoutEffect(() => {
+    const before = prevRun.current;
+    prevRun.current = run;
+    if (before === run) return;
+    const at = remapRunIndex(before, run, target ?? browse);
+    if (at >= 0) {
+      sharedBrowse = at;
+      setBrowse(at);
+      setTarget(null);
+      centreOn(at, false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runSig]);
   const onScroll = () => {
     const row = rowRef.current;
     if (!row) return;
@@ -896,6 +1070,9 @@ function Controls({
   // What the controls show: the glide's destination while gliding.
   const shown = target ?? browse;
   const browsed = run[shown];
+  const onBand = tab === "band" && bandOn;
+  // With the band off, the band view's place is the controls'.
+  const shownTab: RemoteTab = tab === "band" && !bandOn ? "controls" : tab;
   const browsedSet = browsed ? sets[browsed.setId] : undefined;
   const playing = isVideoPlaying(live);
   const prev = stepRun(run, liveAt, -1);
@@ -1000,30 +1177,53 @@ function Controls({
           </div>
           {/* The gathering's sets in a row, as on the /g live link: a tap
               brings that set's first slide to the middle of the row (looking
-              only; nothing goes live). Stays put with the slides. */}
-          <SetTabs
-            setIds={setIds}
-            sets={sets}
-            activeSlot={browsed?.slot ?? -1}
-            onReset={() => centreOn(liveAt, true)}
-            // Off only once the row rests on the live slide: never flickering
-            // off and on while slides scroll past.
-            resetDim={liveAt < 0 || following || (settled && shown === liveAt)}
-            onPick={(slot) => {
-              const i = run.findIndex((p) => p.slot === slot);
-              if (i >= 0) {
-                haptic("tap");
-                centreOn(i, true);
-              }
-            }}
-          />
+              only; nothing goes live). Stays put with the slides. The band
+              view has its own tabs instead. */}
+          {!onBand && (
+            <SetTabs
+              setIds={setIds}
+              sets={sets}
+              activeSlot={browsed?.slot ?? -1}
+              onReset={() => centreOn(liveAt, true)}
+              // Off only once the row rests on the live slide: never flickering
+              // off and on while slides scroll past.
+              resetDim={liveAt < 0 || following || (settled && shown === liveAt)}
+              onPick={(slot) => {
+                const i = run.findIndex((p) => p.slot === slot);
+                if (i >= 0) {
+                  haptic("tap");
+                  // Glides the slide row there; nothing goes live.
+                  centreOn(i, true);
+                }
+              }}
+            />
+          )}
           {tab === "settings" ? (
             <div
               key="settings"
               className="min-h-0 flex-1 overflow-y-auto pb-8 duration-200 animate-in fade-in-0"
             >
-              <RemoteSettings set={browsedSet} />
+              <RemoteSettings set={browsedSet} slug={slug} />
             </div>
+          ) : onBand && slug ? (
+            <BandView
+              key="band"
+              gatheringId={gatheringId}
+              setIds={setIds}
+              run={run}
+              liveAt={liveAt}
+              arranged={arranged}
+              hidden={hidden}
+              go={go}
+              prev={prev}
+              next={next}
+              slug={slug}
+              onBrowseSet={(setId) => {
+                const i =
+                  run[liveAt]?.setId === setId ? liveAt : run.findIndex((p) => p.setId === setId);
+                if (i >= 0) centreOn(i, true);
+              }}
+            />
           ) : (
             // The mock-ups: a band for the sections (or the video's
             // playbar), then four big circles, (edit) Clear / (arrow)
@@ -1145,31 +1345,24 @@ function Controls({
             </div>
           )}
           {/* Controls (a remote) and Settings (a gear) in the bottom bar's
-              place, as icons like the app's own tabs. */}
+              place, as icons like the app's own tabs, with the band's toggle
+              between them: on, the band view takes the controls' place. */}
           <nav className="flex shrink-0 border-t border-foreground/15 bg-background px-1.5 pb-[env(safe-area-inset-bottom)]">
-            {(
-              [
-                ["controls", "Controls", RemoteIcon],
-                ["settings", "Settings", Settings],
-              ] as const
-            ).map(([v, label, Icon]) => (
-              <button
-                key={v}
-                type="button"
-                onClick={() => {
-                  if (tab !== v) haptic("tap");
-                  setTab(v);
-                }}
-                aria-label={label}
-                title={label}
-                aria-pressed={tab === v}
-                className={`flex h-[54px] flex-1 items-center justify-center transition-colors ${
-                  tab === v ? "text-foreground" : "text-foreground/50"
-                }`}
-              >
-                <Icon className="h-[23px] w-[23px]" strokeWidth={1.5} />
-              </button>
-            ))}
+            <TabButton
+              tab={shownTab}
+              v="controls"
+              label="Controls"
+              Icon={RemoteIcon}
+              onPick={setTab}
+            />
+            {slug && <BandToggle showing={onBand} onShow={() => setTab("band")} />}
+            <TabButton
+              tab={shownTab}
+              v="settings"
+              label="Settings"
+              Icon={Settings}
+              onPick={setTab}
+            />
           </nav>
         </>
       )}
@@ -1186,6 +1379,39 @@ function Controls({
         />
       )}
     </div>
+  );
+}
+
+/** One of the remote's tabs in its bottom bar, an icon like the app's own. */
+function TabButton({
+  tab,
+  v,
+  label,
+  Icon,
+  onPick,
+}: {
+  tab: RemoteTab;
+  v: RemoteTab;
+  label: string;
+  Icon: ComponentType<{ className?: string; strokeWidth?: number }>;
+  onPick: (v: RemoteTab) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (tab !== v) haptic("tap");
+        onPick(v);
+      }}
+      aria-label={label}
+      title={label}
+      aria-pressed={tab === v}
+      className={`flex h-[54px] flex-1 items-center justify-center transition-colors ${
+        tab === v ? "text-foreground" : "text-foreground/50"
+      }`}
+    >
+      <Icon className="h-[23px] w-[23px]" strokeWidth={1.5} />
+    </button>
   );
 }
 
@@ -1269,7 +1495,7 @@ function QuickEdit({
  * changes the setting itself, as on desktop, and reaches the screen on the
  * next slide or a tap on the live one.
  */
-function RemoteSettings({ set }: { set: PhytoSet | undefined }) {
+function RemoteSettings({ set, slug }: { set: PhytoSet | undefined; slug?: string }) {
   const fadeMs = useLibrary((s) => s.fadeMs);
   const setFadeMs = useLibrary((s) => s.setFadeMs);
   const kind = set?.kind;
@@ -1301,6 +1527,7 @@ function RemoteSettings({ set }: { set: PhytoSet | undefined }) {
           <span className="text-xs text-muted-foreground">s</span>
         </div>
       </div>
+      {slug && <BandControls slug={slug} />}
       {kind === "media" && set && (
         <div className="flex items-center justify-between gap-4">
           <span className={LABEL}>Auto advance</span>
@@ -1381,6 +1608,7 @@ function SetTabs({
               type="button"
               disabled={empty}
               onClick={() => onPick(slot)}
+              aria-current={slot === activeSlot ? "true" : undefined}
               className={`shrink-0 whitespace-nowrap border-t-[3px] px-4 pb-3 pt-2.5 text-sm transition-colors disabled:opacity-40 ${
                 slot === activeSlot
                   ? "border-foreground text-foreground"

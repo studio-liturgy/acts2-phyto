@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   centeredTabScroll,
+  loadSongChoices,
   phoneQrColors,
   phoneQrUrl,
   phoneSetHasChords,
+  saveSongChoices,
+  SONG_CHOICES_MAX,
   type PhoneSet,
 } from "@/lib/phone-viewer";
 
@@ -67,5 +70,45 @@ describe("centeredTabScroll", () => {
   });
   it("no scrolling when every tab fits", () => {
     expect(centeredTabScroll(200, 100, 300, 280)).toBe(0);
+  });
+});
+
+describe("a musician's saved song choices", () => {
+  it("stamps only the songs that changed, and keeps the rest", () => {
+    saveSongChoices({ a: { key: "A" }, b: { capo: 2 } }, 100);
+    saveSongChoices({ a: { key: "A" }, b: { capo: 3 } }, 200);
+    expect(loadSongChoices()).toEqual({ a: { key: "A", at: 100 }, b: { capo: 3, at: 200 } });
+    saveSongChoices({ c: { display: "numbers" } }, 300);
+    expect(Object.keys(loadSongChoices()).sort()).toEqual(["a", "b", "c"]);
+  });
+
+  it("forgets the longest unchanged past the limit", () => {
+    const many = Object.fromEntries(
+      Array.from({ length: SONG_CHOICES_MAX }, (_, i) => [`s${i}`, { key: "G" }]),
+    );
+    saveSongChoices(many, 1);
+    saveSongChoices({ s0: { key: "A" }, new: { key: "D" } }, 2);
+    const kept = loadSongChoices();
+    expect(Object.keys(kept)).toHaveLength(SONG_CHOICES_MAX);
+    expect(kept.s0.key).toBe("A");
+    expect(kept.new.key).toBe("D");
+  });
+
+  it("keeps only the choices given, and forgets a song with none left", () => {
+    saveSongChoices({ a: { key: undefined, display: undefined, capo: 2 } }, 100);
+    expect(loadSongChoices()).toEqual({ a: { capo: 2, at: 100 } });
+    saveSongChoices({ a: { capo: undefined }, b: { key: "D" } }, 200);
+    expect(loadSongChoices()).toEqual({ b: { key: "D", at: 200 } });
+  });
+
+  it("drops the first copy, which kept a key the musician never chose", () => {
+    localStorage.setItem("phyto-band-songs", JSON.stringify({ a: { key: "G", at: 1 } }));
+    expect(loadSongChoices()).toEqual({});
+    expect(localStorage.getItem("phyto-band-songs")).toBeNull();
+  });
+
+  it("starts empty when the saved copy is unreadable", () => {
+    localStorage.setItem("phyto-band-songs-2", "not json");
+    expect(loadSongChoices()).toEqual({});
   });
 });
