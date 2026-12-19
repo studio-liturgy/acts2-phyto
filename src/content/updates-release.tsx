@@ -7,7 +7,7 @@ import { APP_STORE_URL } from "@/lib/app-store";
 // phyto.live/updates via updates-main and, until it ships, at the top of
 // phytoexp.live/updates via updates-test). Older entries write their own
 // date. Terms and Privacy write their Effective Date as a literal.
-export const RELEASE_DATE = "November 25, 2026";
+export const RELEASE_DATE = "December 19, 2026";
 
 export function FeatureItem({ children }: { children: ReactNode }) {
   return (
@@ -21,11 +21,39 @@ export function FeatureItem({ children }: { children: ReactNode }) {
 const sectionCls = "mt-8 text-xl";
 const subCls = "mono mt-5 text-xs uppercase tracking-wider opacity-80";
 
+/** December 19, 2026: fixes for chords on Chinese, Multi-Language on phones, and the Share dialog. One `<li>`, above AppStoreEntry. */
+export function ChineseChordsEntry() {
+  return (
+    <li className="border-t border-[var(--brand-white)]/20 pt-8">
+      <div className="text-2xl">{RELEASE_DATE}</div>
+
+      <div className={sectionCls}>Bug Fixes</div>
+      <ul className="mt-2 space-y-1">
+        <FeatureItem>
+          Chords can now go on a single Chinese or Japanese character in the Multi-Language and Call
+          and Response grids, not only on a whole phrase
+        </FeatureItem>
+        <FeatureItem>
+          Chords on Chinese and Japanese lyrics now stay on their characters when you edit a line or
+          paste in a chord sheet
+        </FeatureItem>
+        <FeatureItem>
+          In a live gathering on a phone, switching a Multi-Language song&rsquo;s languages off and
+          back on no longer runs its lines together
+        </FeatureItem>
+        <FeatureItem>
+          The Share dialog in Presenter View is no longer stretched wide while a gathering is live
+        </FeatureItem>
+      </ul>
+    </li>
+  );
+}
+
 /** November 25, 2026: the iOS app on the App Store, the phone layout, Donate, and fixes. One `<li>`, above UsernamesEntry. */
 export function AppStoreEntry() {
   return (
     <li className="border-t border-[var(--brand-white)]/20 pt-8">
-      <div className="text-2xl">{RELEASE_DATE}</div>
+      <div className="text-2xl">November 25, 2026</div>
 
       <div className={sectionCls}>Features</div>
 

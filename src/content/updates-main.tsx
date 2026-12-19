@@ -8,6 +8,7 @@ import {
   ArrangementsEntry,
   SongModesEntry,
   AppStoreEntry,
+  ChineseChordsEntry,
   UsernamesEntry,
   FeatureItem,
   LiveGatheringsEntry,
@@ -33,6 +34,7 @@ export default function UpdatesMain() {
         <h1 className="sr-only">Updates</h1>
         {/* No rule above the latest update: the lines only divide entries. */}
         <ul className="mt-8 space-y-12 [&>li:first-child]:border-t-0 [&>li:first-child]:pt-0">
+          <ChineseChordsEntry />
           <AppStoreEntry />
           <UsernamesEntry />
           <SongModesEntry />
