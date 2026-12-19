@@ -15,6 +15,8 @@
  * derived on the fly, so flipping between them is always reversible.
  */
 
+import { CHORD_WORD_RE, isCjkChar } from "./chord-words";
+
 export type ChordDisplay = "letters" | "numbers";
 
 export interface SongChords {
@@ -358,7 +360,7 @@ function lcsMap<T>(a: T[], b: T[]): number[] {
 }
 
 function wordSpans(text: string): { text: string; start: number }[] {
-  return [...text.matchAll(/\S+/g)].map((m) => ({ text: m[0], start: m.index }));
+  return [...text.matchAll(CHORD_WORD_RE)].map((m) => ({ text: m[0], start: m.index }));
 }
 
 /**
@@ -376,7 +378,8 @@ function wordSpans(text: string): { text: string; start: number }[] {
  * still have letters or digits in them.
  */
 function wordMatchKey(token: string, index: number): string {
-  const core = token.replace(/^[^A-Za-z0-9]+/, "").replace(/[^A-Za-z0-9]+$/, "");
+  // Letters in any script (each Chinese character is a word of its own).
+  const core = token.replace(/^[^\p{L}\p{N}]+/u, "").replace(/[^\p{L}\p{N}]+$/u, "");
   return core || ` ${token} ${index}`;
 }
 
@@ -1417,8 +1420,15 @@ function mergeChordRow(
     } else {
       // Sitting inside a word: snap back to its first letter, since chord-sheet
       // alignment is approximate and a chord over "You|r" means "Your".
+      // A Chinese or Japanese character is a word of its own.
       let start = col;
-      while (start > 0 && !/\s/.test(lyric[start - 1])) start--;
+      while (
+        start > 0 &&
+        !/\s/.test(lyric[start - 1]) &&
+        !isCjkChar(lyric[start]) &&
+        !isCjkChar(lyric[start - 1])
+      )
+        start--;
       // Unless an earlier chord already claimed that word, in which case a real
       // mid-word change was intended and the exact column is kept.
       if (!taken.has(start)) col = start;

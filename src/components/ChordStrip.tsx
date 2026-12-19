@@ -8,6 +8,7 @@ import {
   type SongChords,
 } from "@/lib/chords";
 import { spreadChordLefts } from "@/lib/chord-strip-layout";
+import { chordWordStarts } from "@/lib/chord-words";
 import { focusLine } from "@/lib/phone-dock";
 
 /** The cell's text box: 14px text, 8px in from the left (pl-2). */
@@ -88,15 +89,9 @@ export function ChordStrip({
     labels.map((l) => (chordFont ? measure(l, chordFont) : l.length * 6)),
   );
 
-  // The word starts a click can land on (and the end of the line).
-  const wordStarts = (): number[] => {
-    const out: number[] = [];
-    for (let i = 0; i < text.length; i++) {
-      if (text[i] !== " " && (i === 0 || text[i - 1] === " ")) out.push(i);
-    }
-    out.push(text.length);
-    return out;
-  };
+  // The word starts a click can land on (each Chinese or Japanese character
+  // is one), and the end of the line.
+  const wordStarts = (): number[] => [...chordWordStarts(text), text.length];
 
   const startAt = (clientX: number, box: DOMRect) => {
     const x = clientX - box.left;
