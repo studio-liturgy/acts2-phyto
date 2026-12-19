@@ -334,6 +334,31 @@ describe("phone language choice", () => {
     expect(phoneSetForLangs(set, ["es", "ja"]).slides[0].lines).toEqual(["Sublime", "おどろく"]);
     expect(phoneSetForLangs(set, undefined)).toBe(set);
   });
+
+  it("keeps a two-line slide's lines apart after a language is switched off and on", () => {
+    const set = {
+      id: "s",
+      title: "Song",
+      type: "song",
+      langs: ["zh-Hant-TW", "yue-Latn"],
+      slides: [
+        {
+          kind: "lyric",
+          lines: ["(A)在二千多年前", "(D)一個小馬糟裡面", "zoi6 ji6", "jat1 go3"],
+          lineLangs: ["zh-Hant-TW", "zh-Hant-TW", "yue-Latn", "yue-Latn"],
+          linesByLang: {
+            "zh-Hant-TW": "(A)在二千多年前\n(D)一個小馬糟裡面",
+            "yue-Latn": "zoi6 ji6\njat1 go3",
+          },
+        },
+      ],
+    };
+    const off = phoneSetForLangs(set, ["zh-Hant-TW"]).slides[0];
+    expect(off.lines).toEqual(["(A)在二千多年前", "(D)一個小馬糟裡面"]);
+    const back = phoneSetForLangs(set, ["zh-Hant-TW", "yue-Latn"]).slides[0];
+    expect(back.lines).toEqual(set.slides[0].lines);
+    expect(back.lineLangs).toEqual(set.slides[0].lineLangs);
+  });
 });
 
 describe("Fast Edit on a Multilanguage slide", () => {

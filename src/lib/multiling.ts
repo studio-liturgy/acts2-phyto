@@ -117,7 +117,7 @@ function langRun(byLang: Partial<Record<string, string>>, lang: string): string[
 }
 
 /** The stacked lines for one slide's languages, and which language each is. */
-function stack(
+export function stack(
   byLang: Partial<Record<string, string>>,
   show: readonly string[],
 ): { lines: string[]; lineLangs: LangCode[] } {

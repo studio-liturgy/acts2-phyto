@@ -2,6 +2,7 @@
 // viewer's saved preferences. Kept out of components/PhoneViewer so that file
 // exports only components, which React Fast Refresh needs.
 import { parseChordLine, type SongChords } from "@/lib/chords";
+import { stack } from "@/lib/multiling";
 
 // ---------------------------------------------------------------------------
 // Public shapes — the minimal set/slide the viewer needs, so callers can map
@@ -73,8 +74,10 @@ export function phoneSetForLangs(set: PhoneSet, chosen: string[] | undefined): P
     ...set,
     slides: set.slides.map((s) => {
       if (!s.linesByLang) return s;
-      const lineLangs = order.filter((l) => s.linesByLang?.[l]?.trim());
-      return { ...s, lines: lineLangs.map((l) => s.linesByLang![l].trim()), lineLangs };
+      // Each language's own lines stay apart (a slide can hold two rows), as
+      // the leader's stacking does.
+      const { lines, lineLangs } = stack(s.linesByLang, order);
+      return { ...s, lines, lineLangs };
     }),
   };
 }
